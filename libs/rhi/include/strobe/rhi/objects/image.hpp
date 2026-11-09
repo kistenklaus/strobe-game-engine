@@ -98,6 +98,15 @@ public:
    * \return Sample count.
    */
   SampleCount samples() const noexcept;
+
+  /**
+   * \brief Set debug utils name
+   * \code{.cpp}
+   * void set_name(const char* name) const noexcept;
+   * \endcode
+   * \attention debug utils must have been enabled at device creation.
+   */
+  void set_name(const char *name) const noexcept;
 };
 
 } // namespace strobe::rhi

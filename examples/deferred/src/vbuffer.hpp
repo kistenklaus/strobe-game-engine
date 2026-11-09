@@ -14,17 +14,20 @@ struct VBuffer {
         .format = strobe::rhi::Format::d32_float,
         .extent = {extent.x(), extent.y(), 1},
         .imageUsage = strobe::rhi::ImageUsage::depth_stencil |
-                      strobe::rhi::ImageUsage::sampled,
+                      strobe::rhi::ImageUsage::storage |
+                      strobe::rhi::ImageUsage::transfer_src,
     });
+    vbuffer.depth.set_name("vbuf.depth");
     vbuffer.depthView = device.create_image_view(
         vbuffer.depth, {
                            .type = strobe::rhi::ImageViewType::image_2d,
                            .format = strobe::rhi::Format::d32_float,
                            .range = {.aspect = strobe::rhi::ImageAspect::depth},
                        });
-    vbuffer.visibilityStorage = device.create_storage_image_descriptor({
+
+    vbuffer.depthStorage = device.create_storage_image_descriptor({
         .image = vbuffer.depth,
-        .layout = strobe::rhi::ImageLayout::general,
+        .layout = strobe::rhi::ImageLayout::read_only,
         .subresource = {.aspect = strobe::rhi::ImageAspect::depth},
     });
 
@@ -32,8 +35,11 @@ struct VBuffer {
         .type = strobe::rhi::ImageType::image_2d,
         .format = strobe::rhi::Format::r32_uint,
         .extent = {extent.x(), extent.y(), 1},
-        .imageUsage = strobe::rhi::ImageUsage::color_attachment,
+        .imageUsage = strobe::rhi::ImageUsage::color_attachment |
+                      strobe::rhi::ImageUsage::storage |
+                      strobe::rhi::ImageUsage::transfer_src,
     });
+    vbuffer.visibility.set_name("vbuf.visibility");
     vbuffer.visibilityView = device.create_image_view(
         vbuffer.visibility,
         {
@@ -43,7 +49,7 @@ struct VBuffer {
         });
     vbuffer.visibilityStorage = device.create_storage_image_descriptor({
         .image = vbuffer.visibility,
-        .layout = strobe::rhi::ImageLayout::general,
+        .layout = strobe::rhi::ImageLayout::read_only,
         .subresource = {.aspect = strobe::rhi::ImageAspect::color},
     });
     return vbuffer;

@@ -10,6 +10,12 @@ add_subdirectory(fs)
 add_subdirectory(type_traits)
 add_subdirectory(color)
 
+
+add_subdirectory(graph2)
+add_subdirectory(flow)
+
+add_subdirectory(logic)
+
 add_library(strobe-core INTERFACE)
 
 target_link_libraries(strobe-core 

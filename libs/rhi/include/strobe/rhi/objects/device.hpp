@@ -75,7 +75,8 @@ public:
   /**
    * \brief Creates vertex shader.
    * \code{.cpp}
-   * VertexShader create_vertex_shader(const VertexShaderInfo& info) const noexcept;
+   * VertexShader create_vertex_shader(const VertexShaderInfo& info) const
+   * noexcept;
    * \endcode
    *
    * Creates a vertex shader from \p info.
@@ -86,7 +87,8 @@ public:
    *
    * \attention 1. \p info must describe a valid vertex shader.
    */
-  VertexShader create_vertex_shader(const VertexShaderInfo &info) const noexcept;
+  VertexShader
+  create_vertex_shader(const VertexShaderInfo &info) const noexcept;
 
   /**
    * \brief Creates compute shader.
@@ -103,7 +105,8 @@ public:
    *
    * \attention 1. \p info must describe a valid compute shader.
    */
-  ComputeShader create_compute_shader(const ComputeShaderInfo &info) const noexcept;
+  ComputeShader
+  create_compute_shader(const ComputeShaderInfo &info) const noexcept;
 
   /**
    * \brief Creates geometry shader.
@@ -293,9 +296,9 @@ public:
    * \attention 4. Source and destination resources must remain valid until the
    * returned Timepoint completes.
    */
-  Timepoint
-  async_copy(BufferOffset dst, BufferOffset src,
-             uint64_t size = std::numeric_limits<uint64_t>::max()) const noexcept;
+  Timepoint async_copy(
+      BufferOffset dst, BufferOffset src,
+      uint64_t size = std::numeric_limits<uint64_t>::max()) const noexcept;
 
   /**
    * \brief Uploads buffer asynchronously.
@@ -317,14 +320,13 @@ public:
    * usage.
    * \attention 3. \p src must reference at least \p size bytes of valid data.
    */
-  Timepoint
-  async_upload(BufferOffset dst, const void *src,
-               uint64_t size = std::numeric_limits<uint64_t>::max()) const noexcept;
-  Timepoint
-  async_upload(ImageRange dst, const void *src, uint32_t rowLength = 0,
-               uint32_t imageHeight = 0,
-               ImageLayout initialLayout = ImageLayout::transfer_dst,
-               ImageLayout finalLayout = ImageLayout::transfer_dst) const noexcept;
+  Timepoint async_upload(
+      BufferOffset dst, const void *src,
+      uint64_t size = std::numeric_limits<uint64_t>::max()) const noexcept;
+  Timepoint async_upload(
+      ImageRange dst, const void *src, uint32_t rowLength = 0,
+      uint32_t imageHeight = 0,
+      ImageLayout initialLayout = ImageLayout::undefined) const noexcept;
 
   /**
    * \brief Creates resource descriptor.
@@ -394,8 +396,8 @@ public:
   SamplerDescriptor
   create_sampler_descriptor(const SamplerDescriptorInfo &info) const noexcept;
 
-  SamplerDescriptorArray
-  create_sampler_descriptors(span<const SamplerDescriptorInfo> infos) const noexcept;
+  SamplerDescriptorArray create_sampler_descriptors(
+      span<const SamplerDescriptorInfo> infos) const noexcept;
 };
 
 } // namespace strobe::rhi

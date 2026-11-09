@@ -98,6 +98,41 @@ void cmd_copy_image_to_buffer(CommandBuffer cmd, BufferOffset dst, Image src,
                          dst.buffer.handle, 1, &copy);
 }
 
+void cmd_copy_image(CommandBuffer cmd, Image dst, ImageLayout dstLayout,
+                    ImageSubresourceLayers dstSubresource, ivec3 dstOffset,
+                    Image src, ImageLayout srcLayout,
+                    ImageSubresourceLayers srcSubresource, ivec3 srcOffset,
+                    uvec3 extent) noexcept {
+
+  VkImageCopy copy{
+      .srcSubresource =
+          {
+              .aspectMask = to_vk_image_aspect(srcSubresource.aspect),
+              .mipLevel = srcSubresource.mipLevel,
+              .baseArrayLayer = srcSubresource.baseArrayLayer,
+              .layerCount = srcSubresource.layerCount,
+          },
+      .srcOffset = {srcOffset.x(), srcOffset.y(), srcOffset.z()},
+      .dstSubresource =
+          {
+              .aspectMask = to_vk_image_aspect(dstSubresource.aspect),
+              .mipLevel = dstSubresource.mipLevel,
+              .baseArrayLayer = dstSubresource.baseArrayLayer,
+              .layerCount = dstSubresource.layerCount,
+          },
+      .dstOffset = {dstOffset.x(), dstOffset.y(), dstOffset.z()},
+      .extent = {extent.x(), extent.y(), extent.z()},
+  };
+
+  {
+#ifdef STROBE_RHI_TRACE_VK
+    ZoneScopedN("vkCmdCopyImage");
+#endif
+    vkCmdCopyImage(cmd.handle, src.handle, to_vk_image_layout(srcLayout),
+                   dst.handle, to_vk_image_layout(dstLayout), 1, &copy);
+  }
+}
+
 void cmd_update_buffer(CommandBuffer cmd, BufferOffset dst, const void *src,
                        VkDeviceSize size) noexcept {
   {

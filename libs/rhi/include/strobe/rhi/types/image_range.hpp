@@ -1,6 +1,7 @@
 #pragma once
 
 #include "strobe/rhi/objects/image.hpp"
+#include "strobe/rhi/types/image_layout.hpp"
 #include "strobe/rhi/types/image_subresource_layers.hpp"
 
 namespace strobe::rhi {
@@ -14,6 +15,7 @@ namespace strobe::rhi {
 // [ImageRange]
 struct ImageRange {
   Image image;
+  ImageLayout layout = rhi::ImageLayout::undefined;
   ImageSubresourceLayers subresource{};
   ivec3 offset{};
   uvec3 extent{};

@@ -6,6 +6,8 @@
 #include "strobe/imgui/renderer/shaders.hpp"
 #include "strobe/imgui/renderer/texture.hpp"
 #include "strobe/imgui/renderer/viewport.hpp"
+#include "strobe/rhi/types/image_aspect.hpp"
+#include "strobe/rhi/types/image_subresource_range.hpp"
 
 namespace strobe::imgui {
 
@@ -129,8 +131,9 @@ Renderer::~Renderer() noexcept {
   }
 }
 
-void Renderer::render(rhi::CommandBuffer cmd, const ImDrawData *drawData,
-                      rhi::ImageView target, rhi::ImageLayout initialLayout,
+void Renderer::render(rhi::CommandBuffer &cmd, const ImDrawData *drawData,
+                      const rhi::ImageView &target,
+                      rhi::ImageLayout initialLayout,
                       rhi::ImageLayout finalLayout) noexcept {
   assert(drawData);
   assert(drawData->Valid);
@@ -166,7 +169,82 @@ void Renderer::render(rhi::CommandBuffer cmd, const ImDrawData *drawData,
 
   ImGui::RenderPlatformWindowsDefault();
 
+  for (ImTextureID tex : frame.snapshots) {
+    renderer::Texture::destroy_external(tex);
+  }
+  frame.snapshots.clear();
+
   impl->frameIndex = (impl->frameIndex + 1) % impl->framesInFlight;
+}
+
+ImTextureRef Renderer::snapshot_image(rhi::CommandBuffer &cmd,
+                                      const ImageSnapshotInfo &info) noexcept {
+  // 1. create temporary image.
+  auto *impl = static_cast<RendererImpl *>(m_internals);
+  assert(impl);
+
+  assert(info.subresource.aspect != rhi::ImageAspect::none);
+
+  uint32_t layerCount = info.subresource.layerCount;
+  if (layerCount == rhi::REMAINING_ARRAY_LAYERS) {
+    assert(info.image.arrayLayers() > info.subresource.baseArrayLayer);
+    layerCount = info.image.arrayLayers() - info.subresource.baseArrayLayer;
+  }
+
+  // NOTE: expensive as fuck, should probably be cached or something.
+  rhi::Image snapshot = impl->device.create_image({
+      .type = info.image.type(),
+      .format = info.image.format(),
+      .extent = info.image.extent(),
+      .mip_levels = 1,
+      .arrayLayers = layerCount,
+      .samples = rhi::SampleCount::x1,
+      .imageUsage = rhi::ImageUsage::transfer_dst | rhi::ImageUsage::sampled,
+      .memoryUsage = rhi::MemoryUsage::automatic,
+  });
+  cmd.transition_image(snapshot, rhi::ImageLayout::undefined,
+                       rhi::ImageLayout::transfer_dst);
+
+  if (info.layout != rhi::ImageLayout::transfer_src) {
+    cmd.transition_image(info.image, info.layout,
+                         rhi::ImageLayout::transfer_src);
+  }
+
+  cmd.copy_image(
+      {
+          .image = snapshot,
+          .layout = rhi::ImageLayout::transfer_dst,
+          .subresource =
+              {
+                  .aspect = info.subresource.aspect,
+              },
+      },
+      {
+          .image = info.image,
+          .layout = rhi::ImageLayout::transfer_src,
+          .subresource =
+              {
+                  .aspect = info.subresource.aspect,
+              },
+      },
+      info.image.extent());
+
+  if (info.layout != rhi::ImageLayout::transfer_src) {
+    cmd.transition_image(info.image, rhi::ImageLayout::transfer_src,
+                         info.layout);
+  }
+  cmd.transition_image(snapshot, rhi::ImageLayout::transfer_dst,
+                       rhi::ImageLayout::read_only);
+
+  rhi::ResourceDescriptor snapshotSampled =
+      impl->device.create_sampled_image_descriptor({
+          .image = snapshot,
+          .layout = rhi::ImageLayout::read_only,
+          .subresource = {.aspect = info.subresource.aspect},
+      });
+  auto id = renderer::Texture::make_external(snapshot, snapshotSampled);
+  impl->frames[impl->frameIndex].snapshots.push_back(id);
+  return ImTextureRef{id};
 }
 
 } // namespace strobe::imgui

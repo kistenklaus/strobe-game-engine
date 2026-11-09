@@ -28,6 +28,17 @@ public:
     return tex;
   }
 
+  static ImTextureID make_external(rhi::Image image,
+                                   rhi::ResourceDescriptor sampled) {
+    auto *tex = new Texture{std::move(image), std::move(sampled)};
+    return reinterpret_cast<uintptr_t>(tex);
+  }
+
+  static void destroy_external(ImTextureID id) {
+    Texture* tex = from_id(id);
+    delete tex;
+  }
+
   const rhi::ResourceDescriptor &descriptor() const noexcept {
     return m_descriptor;
   }

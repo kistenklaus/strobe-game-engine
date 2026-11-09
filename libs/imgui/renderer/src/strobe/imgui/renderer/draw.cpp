@@ -209,7 +209,9 @@ void draw(rhi::CommandBuffer cmd, rhi::ImageView target,
         });
         const renderer::Texture *tex =
             renderer::Texture::from_id(draw.GetTexID());
+
         cmd.push(renderer::Shaders::PC_TEXTURE_INDEX_OFFSET, tex->descriptor());
+
         cmd.draw_indexed(draw.ElemCount, 1, index_offset + draw.IdxOffset,
                          vertex_offset + draw.VtxOffset, 0);
       }

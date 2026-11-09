@@ -11,9 +11,9 @@ struct MBuffer {
         .type = strobe::rhi::ImageType::image_2d,
         .format = strobe::rhi::Format::rg16_float,
         .extent = {extent.x(), extent.y(), 1},
-        .imageUsage = strobe::rhi::ImageUsage::color_attachment |
-                      strobe::rhi::ImageUsage::storage,
+        .imageUsage = strobe::rhi::ImageUsage::storage,
     });
+    mbuf.motion.set_name("mbuf.motion");
     mbuf.motionView = device.create_image_view(
         mbuf.motion, {
                          .type = strobe::rhi::ImageViewType::image_2d,

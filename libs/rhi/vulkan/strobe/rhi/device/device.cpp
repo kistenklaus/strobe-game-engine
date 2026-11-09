@@ -132,12 +132,11 @@ Timepoint Device::async_upload(BufferOffset dst, const void *src,
 
 Timepoint Device::async_upload(ImageRange dst, const void *src,
                                uint32_t rowLength, uint32_t imageHeight,
-                               ImageLayout initialLayout,
-                               ImageLayout finalLayout) const noexcept {
+                               ImageLayout initialLayout) const noexcept {
   ZoneScopedN("Device::async_upload(Image)");
   auto *impl = void_handle_ptr<DeviceImpl>(m_handle);
-  return impl->dma.async_upload(dst, src, rowLength, imageHeight, initialLayout,
-                                finalLayout);
+  return impl->dma.async_upload(dst, src, rowLength, imageHeight,
+                                initialLayout);
 }
 
 ResourceDescriptor Device::create_resource_descriptor(

@@ -31,6 +31,12 @@ void cmd_copy_image_to_buffer(CommandBuffer cmd, BufferOffset dst, Image src,
                               uint32_t dstRowLength,
                               uint32_t dstImageHeight) noexcept;
 
+void cmd_copy_image(CommandBuffer cmd, Image dst, ImageLayout dstLayout,
+                    ImageSubresourceLayers dstSubresource, ivec3 dstOffset,
+                    Image src, ImageLayout srcLayout,
+                    ImageSubresourceLayers srcSubresource, ivec3 srcOffset,
+                    uvec3 extent) noexcept ;
+
 void cmd_update_buffer(CommandBuffer cmd, BufferOffset dst, const void *src,
                        VkDeviceSize size) noexcept;
 

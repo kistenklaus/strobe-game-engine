@@ -1,6 +1,7 @@
 #include "strobe/rhi/objects/image.hpp"
 #include "strobe/rhi/handle.hpp"
 #include "strobe/rhi/img/image_impl.hpp"
+#include "strobe/rhi/vulkan/debug_name.hpp"
 
 namespace strobe::rhi {
 
@@ -37,6 +38,11 @@ uint32_t Image::arrayLayers() const noexcept {
 SampleCount Image::samples() const noexcept {
   auto *impl = void_handle_ptr<ImageImpl>(m_handle);
   return impl->samples;
+}
+
+void Image::set_name(const char *name) const noexcept {
+  auto *impl = void_handle_ptr<ImageImpl>(m_handle);
+  vulkan::set_debug_name(impl->context.ctx(), impl->image, name);
 }
 
 } // namespace strobe::rhi

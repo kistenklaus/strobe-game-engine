@@ -105,7 +105,7 @@ public:
    * \attention 2. The owning CommandPool must be externally synchronized.
    *
    */
-  void pipeline_barrier(const PipelineBarrier& barrier) noexcept;
+  void pipeline_barrier(const PipelineBarrier &barrier) noexcept;
 
   /**
    * \brief Records memory barrier.
@@ -857,21 +857,25 @@ public:
   /**
    * \brief copy buffer to image
    * \code{.cpp}
-   * void copy_buffer_to_image(ImageRange dst, BufferImageRange src, ImageLayout
-   * dstLayout) noexcept;
+   * void copy_buffer_to_image(ImageRange dst, BufferImageRange src) noexcept;
    * \endcode
    */
-  void copy_buffer_to_image(ImageRange dst, BufferImageRange src,
-                            ImageLayout dstLayout) noexcept;
+  void copy_buffer_to_image(ImageRange dst, BufferImageRange src) noexcept;
   /**
    * \brief copy buffer to image
    * \code{.cpp}
-   * void copy_image_to_buffer(BufferImageRange dst, ImageRange src, ImageLayout
-   * srcLayout) noexcept;
+   * void copy_image_to_buffer(BufferImageRange dst, ImageRange src) noexcept;
    * \endcode
    */
-  void copy_image_to_buffer(BufferImageRange dst, ImageRange src,
-                            ImageLayout srcLayout) noexcept;
+  void copy_image_to_buffer(BufferImageRange dst, ImageRange src) noexcept;
+
+  /**
+   * \brief copy image to image
+   * \code{.cpp}
+   * void copy_image(ImageRange dst, ImageRange src, uvec3 extent) noexcept;
+   * \endcode
+   */
+  void copy_image(ImageRange dst, ImageRange src, uvec3 extent) noexcept;
 
   /**
    * \brief Updates buffer or image data from host memory.
@@ -926,7 +930,6 @@ public:
    * tightly packed rows.
    * \param imageHeight Source image height in texels for image updates, or zero
    * for tightly packed images.
-   * \param dstLayout Layout of the destination image during an image update.
    *
    * \attention 1. The command buffer must be recording.
    * \attention 2. No dynamic rendering instance may be active.
@@ -947,8 +950,7 @@ public:
     update(std::move(dst), src.data(), src.size_bytes());
   }
   void update(ImageRange dst, const void *src, uint32_t rowLength = 0,
-              uint32_t imageHeight = 0,
-              ImageLayout dstLayout = ImageLayout::transfer_dst) noexcept;
+              uint32_t imageHeight = 0) noexcept;
 
   /** @} */
 
@@ -1012,7 +1014,8 @@ public:
   /**
    * \brief records compute dispatch.
    * \code{cpp}
-   * void dispatch(uint32_t groupCountX, uint32_t groupCountY = 1, uint32_t groupCountZ = 1) noexcept;
+   * void dispatch(uint32_t groupCountX, uint32_t groupCountY = 1, uint32_t
+   * groupCountZ = 1) noexcept;
    * \endcode
    * TODO
    */

@@ -60,6 +60,7 @@ Texture *Texture::create(rhi::Device &device, rhi::CommandBuffer cmd,
   cmd.update(
       {
           .image = texture->m_image,
+          .layout = rhi::ImageLayout::transfer_dst,
           .subresource =
               {
                   .aspect = rhi::ImageAspect::color,
@@ -75,8 +76,7 @@ Texture *Texture::create(rhi::Device &device, rhi::CommandBuffer cmd,
                   1,
               },
       },
-      data->GetPixels(), static_cast<uint32_t>(data->Width), 0,
-      rhi::ImageLayout::transfer_dst);
+      data->GetPixels(), static_cast<uint32_t>(data->Width), 0);
 
   cmd.transition_image(texture->m_image, rhi::ImageLayout::transfer_dst,
                        rhi::ImageLayout::read_only);
@@ -84,6 +84,7 @@ Texture *Texture::create(rhi::Device &device, rhi::CommandBuffer cmd,
   data->SetStatus(ImTextureStatus_OK);
   return texture;
 }
+
 void Texture::update(rhi::CommandBuffer cmd, ImTextureData *data) noexcept {
   assert(data);
   assert(data->BackendUserData);
@@ -107,6 +108,7 @@ void Texture::update(rhi::CommandBuffer cmd, ImTextureData *data) noexcept {
   cmd.update(
       {
           .image = texture->m_image,
+          .layout = rhi::ImageLayout::transfer_dst,
           .subresource =
               {
                   .aspect = rhi::ImageAspect::color,
@@ -119,13 +121,14 @@ void Texture::update(rhi::CommandBuffer cmd, ImTextureData *data) noexcept {
       },
       data->GetPixelsAt(x, y),
       // Source rows retain the pitch of the complete ImGui texture.
-      static_cast<uint32_t>(data->Width), 0, rhi::ImageLayout::transfer_dst);
+      static_cast<uint32_t>(data->Width), 0);
 
   cmd.transition_image(texture->m_image, rhi::ImageLayout::transfer_dst,
                        rhi::ImageLayout::read_only);
 
   data->SetStatus(ImTextureStatus_OK);
 }
+
 void Texture::destroy(ImTextureData *data) noexcept {
   assert(data);
   if (auto *tex = static_cast<Texture *>(data->BackendUserData)) {
@@ -161,6 +164,7 @@ void update_textures(rhi::Device &device, rhi::CommandBuffer &cmd,
     }
   }
 }
+
 void cleanup_texture() noexcept {
   auto &platform_io = ImGui::GetPlatformIO();
   for (const auto &data : platform_io.Textures) {

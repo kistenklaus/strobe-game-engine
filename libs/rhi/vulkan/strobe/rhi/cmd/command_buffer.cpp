@@ -741,8 +741,8 @@ void CommandBuffer::copy_buffer(BufferOffset dst, BufferOffset src,
   impl->state.retain(src.buffer);
 }
 
-void CommandBuffer::copy_buffer_to_image(ImageRange dst, BufferImageRange src,
-                                         ImageLayout dstLayout) noexcept {
+void CommandBuffer::copy_buffer_to_image(ImageRange dst,
+                                         BufferImageRange src) noexcept {
   assert(m_handle);
   auto *impl = void_handle_ptr<CommandBufferImpl>(m_handle);
   CmdZoneScopedN(impl, "CommandBuffer::copy_buffer_to_image");
@@ -782,7 +782,7 @@ void CommandBuffer::copy_buffer_to_image(ImageRange dst, BufferImageRange src,
   assert(uint32_t(dst.offset.z()) + dst.extent.z() <= mip_extent.z());
 
   vulkan::cmd_copy_buffer_to_image(
-      impl->cmd, dst_impl->image, dstLayout, dst.subresource, dst.offset,
+      impl->cmd, dst_impl->image, dst.layout, dst.subresource, dst.offset,
       dst.extent, {.buffer = src_impl->buffer, .offset = src.offset},
       src.rowLength, src.imageHeight);
 
@@ -790,8 +790,8 @@ void CommandBuffer::copy_buffer_to_image(ImageRange dst, BufferImageRange src,
   impl->state.retain(dst.image);
 }
 
-void CommandBuffer::copy_image_to_buffer(BufferImageRange dst, ImageRange src,
-                                         ImageLayout srcLayout) noexcept {
+void CommandBuffer::copy_image_to_buffer(BufferImageRange dst,
+                                         ImageRange src) noexcept {
   assert(m_handle);
   auto *impl = void_handle_ptr<CommandBufferImpl>(m_handle);
   CmdZoneScopedN(impl, "CommandBuffer::copy_image_to_buffer");
@@ -827,11 +827,39 @@ void CommandBuffer::copy_image_to_buffer(BufferImageRange dst, ImageRange src,
   assert(uint32_t(src.offset.z()) + src.extent.z() <= mip_extent.z());
   vulkan::cmd_copy_image_to_buffer(
       impl->cmd, {.buffer = dst_impl->buffer, .offset = dst.offset},
-      src_impl->image, srcLayout, src.subresource, src.offset, src.extent,
+      src_impl->image, src.layout, src.subresource, src.offset, src.extent,
       dst.rowLength, dst.imageHeight);
 
   impl->state.retain(src.image);
   impl->state.retain(dst.buffer);
+}
+
+void CommandBuffer::copy_image(ImageRange dst, ImageRange src,
+                               uvec3 extent) noexcept {
+  assert(m_handle);
+  auto *impl = void_handle_ptr<CommandBufferImpl>(m_handle);
+  CmdZoneScopedN(impl, "CommandBuffer::copy_image");
+
+  auto *dst_impl = object_handle_ptr<ImageImpl>(dst.image);
+  auto *src_impl = object_handle_ptr<ImageImpl>(src.image);
+
+  if (src.subresource.layerCount == REMAINING_ARRAY_LAYERS) {
+    src.subresource.layerCount =
+        src.image.arrayLayers() - src.subresource.baseArrayLayer;
+  }
+
+  if (dst.subresource.layerCount == REMAINING_ARRAY_LAYERS) {
+    dst.subresource.layerCount =
+        dst.image.arrayLayers() - dst.subresource.baseArrayLayer;
+  }
+
+  vulkan::cmd_copy_image(
+      impl->cmd,                                                //
+      dst_impl->image, dst.layout, dst.subresource, dst.offset, //
+      src_impl->image, src.layout, src.subresource, src.offset, //
+      extent);                                                  //
+  impl->state.retain(dst.image);
+  impl->state.retain(src.image);
 }
 
 void CommandBuffer::update(BufferOffset dst, const void *src,
@@ -883,8 +911,7 @@ void CommandBuffer::update(BufferOffset dst, const void *src,
 };
 
 void CommandBuffer::update(ImageRange dst, const void *src, uint32_t rowLength,
-                           uint32_t imageHeight,
-                           ImageLayout dstLayout) noexcept {
+                           uint32_t imageHeight) noexcept {
   assert(m_handle);
   auto *impl = void_handle_ptr<CommandBufferImpl>(m_handle);
   CmdZoneScopedN(impl, "CommandBuffer::update(Image)");
@@ -960,7 +987,7 @@ void CommandBuffer::update(ImageRange dst, const void *src, uint32_t rowLength,
         }
 
         vulkan::cmd_copy_buffer_to_image(
-            cmd, dst_impl->image, dstLayout, dst.subresource, dst.offset,
+            cmd, dst_impl->image, dst.layout, dst.subresource, dst.offset,
             dst.extent, stage.buffer, rowLength, imageHeight);
       },
       size, block_size);

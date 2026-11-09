@@ -21,14 +21,17 @@ AsyncTransferCmd &AsyncTransferCmd::copy(BufferOffset dst, StageBuffer src,
   cmd_impl->state.retain(dst.buffer);
   return *this;
 }
-AsyncTransferCmd &AsyncTransferCmd::copy(ImageRange dst, BufferImageRange src,
-                                         ImageLayout initialLayout,
-                                         ImageLayout finalLayout) noexcept {
+
+AsyncTransferCmd &AsyncTransferCmd::copy(
+    ImageRange dst, BufferImageRange src,
+    ImageLayout initialLayout) noexcept {
   if (initialLayout != ImageLayout::transfer_dst) {
     m_impl->m_open.cmd.transition_image(dst.image, initialLayout,
                                         ImageLayout::transfer_dst);
   }
-  m_impl->m_open.cmd.copy_buffer_to_image(dst, src, ImageLayout::transfer_dst);
+  const ImageLayout finalLayout = dst.layout;
+  dst.layout = ImageLayout::transfer_dst;
+  m_impl->m_open.cmd.copy_buffer_to_image(dst, src);
   if (finalLayout != ImageLayout::transfer_dst) {
     m_impl->m_open.cmd.transition_image(dst.image, ImageLayout::transfer_dst,
                                         finalLayout);
@@ -36,9 +39,9 @@ AsyncTransferCmd &AsyncTransferCmd::copy(ImageRange dst, BufferImageRange src,
   return *this;
 }
 
-AsyncTransferCmd &AsyncTransferCmd::copy(BufferImageRange dst, ImageRange src,
-                                         ImageLayout srcLayout) noexcept {
-  m_impl->m_open.cmd.copy_image_to_buffer(dst, src, srcLayout);
+AsyncTransferCmd &AsyncTransferCmd::copy(BufferImageRange dst,
+                                         ImageRange src) noexcept {
+  m_impl->m_open.cmd.copy_image_to_buffer(dst, src);
   return *this;
 }
 
@@ -47,17 +50,16 @@ AsyncTransferCmd &AsyncTransferCmd::upload(BufferOffset dst, const void *src,
   m_impl->m_open.cmd.update(dst, src, size);
   return *this;
 }
-AsyncTransferCmd &AsyncTransferCmd::upload(ImageRange dst, const void *src,
-                                           uint32_t rowLength,
-                                           uint32_t imageHeight,
-                                           ImageLayout initialLayout,
-                                           ImageLayout finalLayout) noexcept {
+AsyncTransferCmd &AsyncTransferCmd::upload(
+    ImageRange dst, const void *src, uint32_t rowLength, uint32_t imageHeight,
+    ImageLayout initialLayout) noexcept {
   if (initialLayout != ImageLayout::transfer_dst) {
     m_impl->m_open.cmd.transition_image(dst.image, initialLayout,
                                         ImageLayout::transfer_dst);
   }
-  m_impl->m_open.cmd.update(dst, src, rowLength, imageHeight,
-                            ImageLayout::transfer_dst);
+  const ImageLayout finalLayout = dst.layout;
+  dst.layout = ImageLayout::transfer_dst;
+  m_impl->m_open.cmd.update(dst, src, rowLength, imageHeight);
   if (finalLayout != ImageLayout::transfer_dst) {
     m_impl->m_open.cmd.transition_image(dst.image, ImageLayout::transfer_dst,
                                         finalLayout);

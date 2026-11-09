@@ -27,12 +27,11 @@ public:
   AsyncTransferCmd &copy(BufferOffset dst, StageBuffer src,
                          uint64_t size) noexcept;
 
-  AsyncTransferCmd &copy(ImageRange dst, BufferImageRange src,
-                         ImageLayout initialLayout, 
-                         ImageLayout finalLayout) noexcept;
+  AsyncTransferCmd &
+  copy(ImageRange dst, BufferImageRange src,
+       ImageLayout initialLayout = ImageLayout::undefined) noexcept;
 
-  AsyncTransferCmd &copy(BufferImageRange dst, ImageRange src,
-                         ImageLayout srcLayout) noexcept;
+  AsyncTransferCmd &copy(BufferImageRange dst, ImageRange src) noexcept;
 
   AsyncTransferCmd &upload(BufferOffset dst, const void *src,
                            uint64_t size) noexcept;
@@ -40,8 +39,7 @@ public:
   AsyncTransferCmd &
   upload(ImageRange dst, const void *src, uint32_t rowLength = 0,
          uint32_t imageHeight = 0,
-         ImageLayout initialLayout = ImageLayout::transfer_dst,
-         ImageLayout finalLayout = ImageLayout::transfer_dst) noexcept;
+         ImageLayout initialLayout = ImageLayout::undefined) noexcept;
 
   StageBuffer alloc_stage(uint64_t size, uint64_t alignment) noexcept;
 

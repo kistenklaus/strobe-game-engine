@@ -14,8 +14,10 @@ struct RBuffer {
         .format = strobe::rhi::Format::rgba16_float,
         .extent = {extent.x(), extent.y(), 1},
         .imageUsage = strobe::rhi::ImageUsage::color_attachment |
-                      strobe::rhi::ImageUsage::storage,
+                      strobe::rhi::ImageUsage::storage |
+                      strobe::rhi::ImageUsage::transfer_src,
     });
+    rbuf.radiance.set_name("rbuf.radiance");
     rbuf.radianceView = device.create_image_view(
         rbuf.radiance, {
                            .type = strobe::rhi::ImageViewType::image_2d,

@@ -8,6 +8,12 @@
 
 namespace strobe::imgui {
 
+struct ImageSnapshotInfo {
+  rhi::Image image;
+  rhi::ImageLayout layout;
+  rhi::ImageSubresourceLayers subresource = {};
+};
+
 class Renderer {
 public:
   explicit Renderer(rhi::Device device, uint32_t framesInFlight) noexcept;
@@ -18,9 +24,12 @@ public:
   ~Renderer() noexcept;
 
   void
-  render(rhi::CommandBuffer cmd, const ImDrawData *data, rhi::ImageView target,
+  render(rhi::CommandBuffer& cmd, const ImDrawData *data, const rhi::ImageView& target,
          rhi::ImageLayout initalLayout = rhi::ImageLayout::undefined,
          rhi::ImageLayout finalLayout = rhi::ImageLayout::present) noexcept;
+
+  ImTextureRef snapshot_image(rhi::CommandBuffer& cmd,
+                              const ImageSnapshotInfo& info) noexcept ;
 
 private:
   void *m_internals = nullptr;

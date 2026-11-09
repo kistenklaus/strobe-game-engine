@@ -27,6 +27,8 @@ public:
 
   GLFWwindow *native() noexcept { return m_window.window_ptr(); }
 
+  strobe::platform::Window *platform() noexcept { return &m_window; }
+
 private:
   void close_callback(const strobe::platform::WindowCloseEvent &) {
     m_shouldClose.store(true, std::memory_order_release);

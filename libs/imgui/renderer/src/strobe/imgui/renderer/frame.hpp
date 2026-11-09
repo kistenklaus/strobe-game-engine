@@ -1,5 +1,7 @@
 #pragma once
 
+#include "strobe/core/containers/vector.hpp"
+#include "strobe/imgui/renderer/texture.hpp"
 #include "strobe/rhi/objects/buffer.hpp"
 #include "strobe/rhi/objects/device.hpp"
 
@@ -11,13 +13,13 @@ struct Frame {
   void *host_vertex_stage = nullptr;
   void *host_index_stage = nullptr;
 
-  rhi::Timepoint ready{};
+  Vector<ImTextureID> snapshots;
 
+  rhi::Timepoint ready{};
 
   void ensure_vertex_capacity(rhi::Device &device, uint64_t capacity) noexcept;
 
-  void ensure_index_capacity(rhi::Device &device,
-                                uint64_t capacity) noexcept;
+  void ensure_index_capacity(rhi::Device &device, uint64_t capacity) noexcept;
 
   Frame() noexcept {}
   Frame(const Frame &) = delete;
@@ -28,6 +30,10 @@ struct Frame {
   ~Frame() noexcept {
     free(host_vertex_stage);
     free(host_index_stage);
+
+    for (auto tex : snapshots) {
+      renderer::Texture::destroy_external(tex);
+    }
   }
 
 private:
@@ -35,4 +41,4 @@ private:
   uint64_t m_index_capacity{0};
 };
 
-} // namespace strobe::imgui
+} // namespace strobe::imgui::renderer

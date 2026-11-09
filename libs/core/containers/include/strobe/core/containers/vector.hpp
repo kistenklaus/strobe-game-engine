@@ -5,8 +5,8 @@
 #include <concepts>
 #include <cstddef>
 #include <cstring>
-#include <functional>
 #include <fmt/format.h>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -46,11 +46,9 @@ public:
    * explicit Vector(const A& alloc = {});
    * explicit Vector(size_type size, const A& alloc = {});
    * explicit Vector(size_type size, const T& value, const A& alloc = {});
-   * template<std::ranges::range R> explicit Vector(const R& range, const A& alloc = {});
-   * Vector(const Vector& other);
-   * Vector(Vector&& other);
-   * Vector& operator=(const Vector& other);
-   * Vector& operator=(Vector&& other);
+   * template<std::ranges::range R> explicit Vector(const R& range, const A&
+   * alloc = {}); Vector(const Vector& other); Vector(Vector&& other); Vector&
+   * operator=(const Vector& other); Vector& operator=(Vector&& other);
    * ~Vector();
    * \endcode
    * \param alloc Allocator to use.
@@ -396,9 +394,7 @@ public:
    * \endcode
    * \return Number of elements.
    */
-  [[nodiscard]] size_type size() const noexcept {
-    return m_size;
-  }
+  [[nodiscard]] size_type size() const noexcept { return m_size; }
 
   /**
    * \brief Returns the element capacity.
@@ -407,9 +403,7 @@ public:
    * \endcode
    * \return Number of elements that fit without allocation.
    */
-  [[nodiscard]] size_type capacity() const noexcept {
-    return m_capacity;
-  }
+  [[nodiscard]] size_type capacity() const noexcept { return m_capacity; }
 
   /**
    * \brief Returns the maximum supported size.
@@ -429,9 +423,7 @@ public:
    * \endcode
    * \return Whether size() is zero.
    */
-  [[nodiscard]] bool empty() const noexcept {
-    return m_size == 0;
-  }
+  [[nodiscard]] bool empty() const noexcept { return m_size == 0; }
 
   /**
    * \brief Reserves element capacity.
@@ -499,7 +491,8 @@ public:
    * \brief Replaces the contents from a range.
    * \code{.cpp}
    * template<std::ranges::sized_range R> void assign(const R& range);
-   * template<std::input_iterator It, std::sentinel_for<It> Sent> void assign(It first, Sent last);
+   * template<std::input_iterator It, std::sentinel_for<It> Sent> void assign(It
+   * first, Sent last);
    * \endcode
    * \param range Source range.
    * \param first Range beginning.
@@ -639,7 +632,8 @@ public:
    * \code{.cpp}
    * iterator insert(const_iterator pos, const T& value);
    * iterator insert(size_type index, const T& value);
-   * template<std::ranges::range R> iterator insert(const_iterator pos, const R& range);
+   * template<std::ranges::range R> iterator insert(const_iterator pos, const R&
+   * range);
    * \endcode
    * \param pos Insertion position.
    * \param index Insertion index.
@@ -720,7 +714,8 @@ public:
   /**
    * \brief Inserts elements from a range.
    * \code{.cpp}
-   * template<std::ranges::range R> iterator insert(const_iterator pos, const R& range);
+   * template<std::ranges::range R> iterator insert(const_iterator pos, const R&
+   * range);
    * \endcode
    * \param pos Insertion position.
    * \param range Elements to insert.
@@ -1438,8 +1433,8 @@ struct hash<strobe::Vector<T, A>> {
     size_t result = static_cast<size_t>(1469598103934665603ull);
     for (const T &element : value) {
       result ^= std::hash<T>{}(element) +
-                static_cast<size_t>(0x9e3779b97f4a7c15ull) +
-                (result << 6) + (result >> 2);
+                static_cast<size_t>(0x9e3779b97f4a7c15ull) + (result << 6) +
+                (result >> 2);
     }
     return result;
   }
