@@ -253,8 +253,8 @@ public:
     Node *block = m_buffer;
     while (block != nullptr) {
       const auto begin = reinterpret_cast<std::uintptr_t>(block + 1);
-      const auto end = reinterpret_cast<std::uintptr_t>(
-          block + block->block.blockSize);
+      const auto end =
+          reinterpret_cast<std::uintptr_t>(block + block->block.blockSize);
       if (address >= begin && address < end &&
           (address - begin) % sizeof(Node) == 0) {
         return true;
@@ -319,8 +319,7 @@ private:
       nextBlockSize = 2;
     } else {
       assert(m_buffer->block.blockSize <=
-             std::numeric_limits<std::size_t>::max() /
-                 GrowthFactor::num);
+             std::numeric_limits<std::size_t>::max() / GrowthFactor::num);
       nextBlockSize =
           (m_buffer->block.blockSize * GrowthFactor::num) / GrowthFactor::den;
     }

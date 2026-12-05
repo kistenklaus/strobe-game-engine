@@ -3,14 +3,14 @@
 #include <cassert>
 #include <concepts>
 #include <cstddef>
-#include <iterator>
+#include <fmt/format.h>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
-#include <fmt/format.h>
 
 namespace strobe {
 
@@ -28,8 +28,7 @@ namespace strobe {
  * \attention 2. Insertions and removals may invalidate iterators and
  * references.
  */
-template <typename T, std::size_t Capacity>
-class InplaceVector {
+template <typename T, std::size_t Capacity> class InplaceVector {
 public:
   using value_type = T;
   using size_type = std::size_t;
@@ -117,13 +116,8 @@ public:
     size_type constructed = 0;
     const size_type other_size = other.size();
 
-    try {
-      for (; constructed < other_size; ++constructed) {
-        std::construct_at(ptr(constructed), std::move(other[constructed]));
-      }
-    } catch (...) {
-      destroy_range(0, constructed);
-      throw;
+    for (; constructed < other_size; ++constructed) {
+      std::construct_at(ptr(constructed), std::move(other[constructed]));
     }
 
     m_size = other_size;
@@ -219,9 +213,7 @@ public:
    * \endcode
    * \return Whether size() is zero.
    */
-  [[nodiscard]] constexpr bool empty() const noexcept {
-    return m_size == 0;
-  }
+  [[nodiscard]] constexpr bool empty() const noexcept { return m_size == 0; }
 
   /**
    * \brief Returns the number of elements.
@@ -230,9 +222,7 @@ public:
    * \endcode
    * \return Number of active elements.
    */
-  [[nodiscard]] constexpr size_type size() const noexcept {
-    return m_size;
-  }
+  [[nodiscard]] constexpr size_type size() const noexcept { return m_size; }
 
   /**
    * \brief Returns the element capacity.
@@ -265,13 +255,9 @@ public:
    *
    * \return Pointer to the first element.
    */
-  [[nodiscard]] pointer data() noexcept {
-    return ptr(0);
-  }
+  [[nodiscard]] pointer data() noexcept { return ptr(0); }
 
-  [[nodiscard]] const_pointer data() const noexcept {
-    return ptr(0);
-  }
+  [[nodiscard]] const_pointer data() const noexcept { return ptr(0); }
 
   /**
    * \brief Returns an iterator to the first element.
@@ -281,13 +267,9 @@ public:
    * \endcode
    * \return Iterator to the first element.
    */
-  [[nodiscard]] iterator begin() noexcept {
-    return data();
-  }
+  [[nodiscard]] iterator begin() noexcept { return data(); }
 
-  [[nodiscard]] const_iterator begin() const noexcept {
-    return data();
-  }
+  [[nodiscard]] const_iterator begin() const noexcept { return data(); }
 
   /**
    * \brief Returns a const iterator to the first element.
@@ -296,9 +278,7 @@ public:
    * \endcode
    * \return Const iterator to the first element.
    */
-  [[nodiscard]] const_iterator cbegin() const noexcept {
-    return data();
-  }
+  [[nodiscard]] const_iterator cbegin() const noexcept { return data(); }
 
   /**
    * \brief Returns an iterator past the last element.
@@ -308,13 +288,9 @@ public:
    * \endcode
    * \return Iterator past the last element.
    */
-  [[nodiscard]] iterator end() noexcept {
-    return data() + m_size;
-  }
+  [[nodiscard]] iterator end() noexcept { return data() + m_size; }
 
-  [[nodiscard]] const_iterator end() const noexcept {
-    return data() + m_size;
-  }
+  [[nodiscard]] const_iterator end() const noexcept { return data() + m_size; }
 
   /**
    * \brief Returns a const iterator past the last element.
@@ -323,9 +299,7 @@ public:
    * \endcode
    * \return Const iterator past the last element.
    */
-  [[nodiscard]] const_iterator cend() const noexcept {
-    return data() + m_size;
-  }
+  [[nodiscard]] const_iterator cend() const noexcept { return data() + m_size; }
 
   /**
    * \brief Returns a reverse iterator to the last element.
@@ -390,9 +364,7 @@ public:
    *
    * \return A span over the active elements.
    */
-  [[nodiscard]] std::span<T> span() noexcept {
-    return {data(), m_size};
-  }
+  [[nodiscard]] std::span<T> span() noexcept { return {data(), m_size}; }
 
   [[nodiscard]] std::span<const T> span() const noexcept {
     return {data(), m_size};
@@ -492,8 +464,7 @@ public:
    * \return Reference to the appended element.
    * \attention 1. The vector must have fewer than Capacity elements.
    */
-  template <typename... Args>
-  reference emplace_back(Args &&...args) {
+  template <typename... Args> reference emplace_back(Args &&...args) {
     assert(m_size < Capacity);
 
     std::construct_at(ptr(m_size), std::forward<Args>(args)...);
@@ -510,9 +481,7 @@ public:
    * \param value Element to append.
    * \attention 1. The vector must have fewer than Capacity elements.
    */
-  void push_back(const T &value) {
-    emplace_back(value);
-  }
+  void push_back(const T &value) { emplace_back(value); }
 
   /**
    * \brief Appends an element by move construction.
@@ -522,9 +491,7 @@ public:
    * \param value Element to append.
    * \attention 1. The vector must have fewer than Capacity elements.
    */
-  void push_back(T &&value) {
-    emplace_back(std::move(value));
-  }
+  void push_back(T &&value) { emplace_back(std::move(value)); }
 
   /**
    * \brief Removes the last element.
@@ -620,8 +587,8 @@ struct hash<strobe::InplaceVector<T, Capacity>> {
     size_t result = static_cast<size_t>(1469598103934665603ull);
     for (const T &element : value) {
       result ^= std::hash<T>{}(element) +
-                static_cast<size_t>(0x9e3779b97f4a7c15ull) +
-                (result << 6) + (result >> 2);
+                static_cast<size_t>(0x9e3779b97f4a7c15ull) + (result << 6) +
+                (result >> 2);
     }
     return result;
   }

@@ -31,19 +31,19 @@ public:
 
   [[nodiscard]] span<const EdgeId> incoming(NodeId nid) const noexcept {
     auto &node = m_storage.nodes()[*nid];
-    return m_storage.incoming().subspan(node->incoming, node->indeg);
+    return m_storage.incoming().subspan(node.incoming, node.indeg);
   }
 
   [[nodiscard]] span<const EdgeId> outgoing(NodeId nid) const noexcept {
     auto &node = m_storage.nodes()[*nid];
-    return m_storage.outgoing().subspan(node->outgoing, node->outdeg);
+    return m_storage.outgoing().subspan(node.outgoing, node.outdeg);
   }
 
   [[nodiscard]] uint32_t indeg(NodeId nid) const noexcept {
-    return m_storage.nodes()[*nid]->indeg;
+    return m_storage.nodes()[*nid].indeg;
   }
   [[nodiscard]] uint32_t outdeg(NodeId nid) const noexcept {
-    return m_storage.nodes()[*nid]->outdeg;
+    return m_storage.nodes()[*nid].outdeg;
   }
 
   [[nodiscard]] const W &weight(EdgeId eid) const noexcept {
@@ -56,6 +56,14 @@ public:
 
   [[nodiscard]] NodeId dst(EdgeId eid) const noexcept {
     return NodeId{m_storage.edges()[*eid].dst};
+  }
+
+  [[nodiscard]] uint32_t nodeCount() const noexcept {
+    return m_storage.header().nodeCount;
+  }
+
+  [[nodiscard]] uint32_t edgeCount() const noexcept {
+    return m_storage.header().edgeCount;
   }
 
 private:

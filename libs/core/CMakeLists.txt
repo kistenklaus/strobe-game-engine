@@ -12,7 +12,6 @@ add_subdirectory(color)
 
 
 add_subdirectory(graph2)
-add_subdirectory(flow)
 
 add_subdirectory(logic)
 

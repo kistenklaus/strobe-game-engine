@@ -76,9 +76,6 @@ public:
 
     allocator tmp_alloc = alloc;
 
-    fmt::println("size : {}, alignment : {}", layout.allocationSize,
-                 layout.allocationAlignment);
-
     void *memory = allocator_traits::allocate(tmp_alloc, layout.allocationSize,
                                               layout.allocationAlignment);
 

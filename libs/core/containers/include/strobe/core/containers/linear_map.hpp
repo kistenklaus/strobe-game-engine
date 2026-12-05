@@ -97,6 +97,7 @@ public:
      */
     reference operator*() const { return {*m_key, *m_value}; }
 
+
     /**
      * \brief Advances the iterator.
      * \code{.cpp}

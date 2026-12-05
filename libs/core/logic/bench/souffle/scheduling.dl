@@ -1,0 +1,144 @@
+// Souffle equivalent of
+// BM_UniqueSequencedBefore_ConnectedLinearClosure_Fresh.
+//
+// Set CHAIN_COUNT through Souffle's -M option. The benchmark assigns the same
+// kind of globally unique numeric identifiers used by SchedulingModel and
+// derives only the size of the final relation, avoiding serialization costs.
+// Compile and run a single-threaded 100-chain instance with:
+//
+//   souffle -j 1 -M CHAIN_COUNT=100 -o /tmp/scheduling scheduling.dl
+//   /tmp/scheduling -j 1
+
+#ifndef CHAIN_COUNT
+#define CHAIN_COUNT 100
+#endif
+
+.decl Iteration(index: unsigned)
+Iteration(index) :- index = range(0, CHAIN_COUNT).
+
+.decl Next(first: unsigned, second: unsigned)
+.decl Accesses(operation: unsigned, access: unsigned, location: unsigned)
+.decl TaskEntryBefore(task: unsigned, operation: unsigned)
+.decl TaskEntryAfter(task: unsigned, operation: unsigned)
+
+// Constants 0, 1, and 2 represent read, write, and the shared location.
+// Each iteration reserves eight identifiers for four tasks and four
+// operations, beginning at identifier 3.
+Next(8 * index + 7, 8 * index + 8) :- Iteration(index).
+Next(8 * index + 8, 8 * index + 9) :- Iteration(index).
+Next(8 * index + 9, 8 * index + 10) :- Iteration(index).
+Next(8 * index + 2, 8 * index + 7) :- Iteration(index), index > 0.
+
+Accesses(8 * index + 7, 1, 2) :- Iteration(index).
+Accesses(8 * index + 8, 0, 2) :- Iteration(index).
+Accesses(8 * index + 9, 1, 2) :- Iteration(index).
+Accesses(8 * index + 10, 0, 2) :- Iteration(index).
+
+TaskEntryBefore(8 * index + 3, 8 * index + 7) :- Iteration(index).
+TaskEntryAfter(8 * index + 4, 8 * index + 8) :- Iteration(index).
+TaskEntryBefore(8 * index + 5, 8 * index + 9) :- Iteration(index).
+TaskEntryAfter(8 * index + 6, 8 * index + 10) :- Iteration(index).
+
+.decl ProgramOrder(first: unsigned, second: unsigned)
+ProgramOrder(a, b) :- Next(a, b).
+ProgramOrder(a, c) :- Next(a, b), ProgramOrder(b, c).
+
+.decl TaskEntryBeforeAt(operation: unsigned)
+TaskEntryBeforeAt(operation) :- TaskEntryBefore(_, operation).
+
+.decl TaskEntry(task: unsigned, operation: unsigned)
+TaskEntry(task, operation) :- TaskEntryBefore(task, operation).
+TaskEntry(task, second) :-
+    TaskEntryAfter(task, first),
+    Next(first, second),
+    !TaskEntryBeforeAt(second).
+
+.decl TaskEntryBetween(first: unsigned, second: unsigned)
+TaskEntryBetween(first, second) :-
+    ProgramOrder(first, middle),
+    ProgramOrder(middle, second),
+    TaskEntry(_, middle).
+
+.decl TaskEntryAt(operation: unsigned)
+TaskEntryAt(operation) :- TaskEntry(_, operation).
+
+.decl TaskEntryContains(task: unsigned, operation: unsigned)
+TaskEntryContains(task, begin) :- TaskEntry(task, begin).
+TaskEntryContains(task, operation) :-
+    TaskEntry(task, begin),
+    ProgramOrder(begin, operation),
+    !TaskEntryBetween(begin, operation),
+    !TaskEntryAt(operation).
+
+.decl TaskEntryAccesses(
+    task: unsigned,
+    access: unsigned,
+    location: unsigned
+)
+TaskEntryAccesses(task, access, location) :-
+    TaskEntryContains(task, operation),
+    Accesses(operation, access, location).
+
+.decl TaskEntryProgramOrder(first: unsigned, second: unsigned)
+TaskEntryProgramOrder(first, second) :-
+    TaskEntry(first, firstEntry),
+    TaskEntry(second, secondEntry),
+    ProgramOrder(firstEntry, secondEntry).
+TaskEntryProgramOrder(first, third) :-
+    TaskEntryProgramOrder(first, second),
+    TaskEntryProgramOrder(second, third).
+
+.decl TaskEntrySequencedBefore(first: unsigned, second: unsigned)
+TaskEntrySequencedBefore(first, second) :-
+    TaskEntryProgramOrder(first, second),
+    TaskEntryAccesses(first, 0, location),
+    TaskEntryAccesses(second, 1, location).
+TaskEntrySequencedBefore(first, second) :-
+    TaskEntryProgramOrder(first, second),
+    TaskEntryAccesses(first, 1, location),
+    TaskEntryAccesses(second, 1, location).
+TaskEntrySequencedBefore(first, second) :-
+    TaskEntryProgramOrder(first, second),
+    TaskEntryAccesses(first, 1, location),
+    TaskEntryAccesses(second, 0, location).
+TaskEntrySequencedBefore(first, third) :-
+    TaskEntrySequencedBefore(first, second),
+    TaskEntrySequencedBefore(second, third).
+
+.decl TaskEntrySequencedBetween(first: unsigned, second: unsigned)
+TaskEntrySequencedBetween(first, second) :-
+    TaskEntrySequencedBefore(first, middle),
+    TaskEntrySequencedBefore(middle, second).
+
+.decl TaskEntryImmediatelySequencedBefore(
+    first: unsigned,
+    second: unsigned
+)
+TaskEntryImmediatelySequencedBefore(first, second) :-
+    TaskEntrySequencedBefore(first, second),
+    !TaskEntrySequencedBetween(first, second).
+
+.decl TaskEntryUnequal(first: unsigned, second: unsigned)
+TaskEntryUnequal(first, second) :- TaskEntryProgramOrder(first, second).
+TaskEntryUnequal(first, second) :- TaskEntryProgramOrder(second, first).
+
+.decl OtherSuccessor(first: unsigned, second: unsigned)
+OtherSuccessor(first, second) :-
+    TaskEntryImmediatelySequencedBefore(first, commonSuccessor),
+    TaskEntryUnequal(second, commonSuccessor).
+
+.decl OtherPredecessor(first: unsigned, second: unsigned)
+OtherPredecessor(first, second) :-
+    TaskEntryImmediatelySequencedBefore(commonPredecessor, second),
+    TaskEntryUnequal(first, commonPredecessor).
+
+.decl TaskEntryUniquelySequencedBefore(
+    first: unsigned,
+    second: unsigned
+)
+TaskEntryUniquelySequencedBefore(first, second) :-
+    TaskEntryImmediatelySequencedBefore(first, second),
+    !OtherSuccessor(first, second),
+    !OtherPredecessor(first, second).
+
+.printsize TaskEntryUniquelySequencedBefore

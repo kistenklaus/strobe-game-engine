@@ -1,6 +1,5 @@
 
-
-add_executable(strobe-core-graph2-sandbox 
+add_executable(strobe-core-graph2-sandbox  EXCLUDE_FROM_ALL
   ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
 )
 

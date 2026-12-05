@@ -1,6 +1,6 @@
 # Clean and structured CMake setup for Vulkan + shaderc + spirv-tools
 cmake_minimum_required(VERSION 3.15)
-project(strobe LANGUAGES CXX)
+project(strobe LANGUAGES C CXX)
 
 option(STROBE_BUILD_SANDBOXES ON)
 option(STROBE_TRACY OFF)
@@ -40,8 +40,12 @@ add_subdirectory(libs/core)
 add_subdirectory(libs/platform)
 add_subdirectory(libs/rhi)
 add_subdirectory(libs/imgui)
-add_subdirectory(libs/flow)
-add_subdirectory(libs/rdg)
+# add_subdirectory(libs/flow)
+
+add_subdirectory(libs/jit)
+
+add_subdirectory(libs/flowlog)
+# add_subdirectory(libs/rdg)
 
 
 if (STROBE_BUILD_DOCS)
@@ -50,4 +54,6 @@ endif()
 
 
 add_subdirectory(examples/deferred)
+
+# add_subdirectory(sandbox)
 

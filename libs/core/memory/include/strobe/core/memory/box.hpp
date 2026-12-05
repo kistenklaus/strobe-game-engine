@@ -1,6 +1,7 @@
 #pragma once
 
 #include "strobe/core/memory/allocator_traits.hpp"
+#include "strobe/core/memory/mallocator.hpp"
 
 #include <cassert>
 #include <concepts>
@@ -25,7 +26,7 @@ namespace strobe {
  * \tparam T Object type owned by the box.
  * \tparam A Allocator used to allocate and release the object.
  */
-template <typename T, Allocator A> class Box {
+template <typename T, Allocator A = Mallocator> class Box {
 public:
   /**
    * \brief Type of the owned object.
@@ -168,13 +169,13 @@ public:
   A &allocator() noexcept { return m_allocator; }
   const A &allocator() const noexcept { return m_allocator; }
 
+  explicit Box(A allocator, T *pointer)
+      : m_allocator(std::move(allocator)), m_pointer(pointer) {}
+
 private:
   template <typename U, Allocator B, typename... Args>
     requires std::constructible_from<U, Args...>
   friend Box<U, B> make_box(B allocator, Args &&...args);
-
-  Box(A allocator, T *pointer)
-      : m_allocator(std::move(allocator)), m_pointer(pointer) {}
 
   [[no_unique_address]] A m_allocator;
   T *m_pointer;

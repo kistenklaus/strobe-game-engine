@@ -88,14 +88,27 @@ public:
   };
 
   Header &header() noexcept { return *reinterpret_cast<Header *>(m_memory); }
+  const Header &header() const noexcept { return *reinterpret_cast<const Header *>(m_memory); }
 
   span<Node> nodes() noexcept {
     Node *ptr = reinterpret_cast<Node *>(m_memory + sizeof(Header));
     return span{ptr, header().nodeCount};
   }
 
+  span<const Node> nodes() const noexcept {
+    const Node *ptr = reinterpret_cast<const Node *>(m_memory + sizeof(Header));
+    return span{ptr, header().nodeCount};
+  }
+
   span<Edge> edges() noexcept {
     Edge *ptr = reinterpret_cast<Edge *>(
+        m_memory +
+        (header().incomingOffset - header().edgeCount * sizeof(Edge)));
+    return span{ptr, header().edgeCount};
+  }
+
+  span<const Edge> edges() const noexcept {
+    const Edge *ptr = reinterpret_cast<const Edge *>(
         m_memory +
         (header().incomingOffset - header().edgeCount * sizeof(Edge)));
     return span{ptr, header().edgeCount};
@@ -107,9 +120,22 @@ public:
     return span{ptr, header().edgeCount};
   }
 
+  span<const EdgeId> incoming() const noexcept {
+    const EdgeId *ptr =
+        reinterpret_cast<const EdgeId *>(m_memory + header().incomingOffset);
+    return span{ptr, header().edgeCount};
+  }
+
   span<EdgeId> outgoing() noexcept {
     EdgeId *ptr =
         reinterpret_cast<EdgeId *>(m_memory + header().incomingOffset +
+                                   sizeof(EdgeId) * header().edgeCount);
+    return span{ptr, header().edgeCount};
+  }
+
+  span<const EdgeId> outgoing() const noexcept {
+    const EdgeId *ptr =
+        reinterpret_cast<const EdgeId *>(m_memory + header().incomingOffset +
                                    sizeof(EdgeId) * header().edgeCount);
     return span{ptr, header().edgeCount};
   }

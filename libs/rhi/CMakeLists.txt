@@ -141,6 +141,7 @@ target_include_directories(strobe-rhi-vulkan
 )
 target_link_libraries(strobe-rhi-vulkan
   PUBLIC strobe-core
+  PUBLIC strobe-platform
   PRIVATE Vulkan::Vulkan
   PRIVATE strobe::vma
   PRIVATE strobe::tracy
