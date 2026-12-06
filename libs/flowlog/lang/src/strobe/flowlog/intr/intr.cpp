@@ -1,4 +1,5 @@
 #include "strobe/flowlog/intr/intr.hpp"
+#include "strobe/core/containers/bitvec.hpp"
 #include "strobe/core/containers/vector.hpp"
 #include "strobe/core/graph/algorithms/topological_sort.hpp"
 #include "strobe/core/graph/graph_builder.hpp"
@@ -75,15 +76,9 @@ static void record_destructors(span<MemoryLocation *const> locations) {
   }
 }
 
-jit::Dylib end_ctx() {
-
+static Graph<Task *> build_task_graph() {
   auto *context = ctx();
   Model *model = &context->model;
-
-  auto locations = model->all_of<MemoryLocation>();
-
-  record_destructors(locations);
-
   // ### Task Graph
   GraphBuilder<Task *> taskGraph;
   model->given([&](Any<Task> t1) noexcept {
@@ -104,19 +99,102 @@ jit::Dylib end_ctx() {
       }
     }
   });
-  Graph graph = taskGraph.finish();
+  return taskGraph.finish();
+}
+
+struct Invocation {
+  Vector<size_t> arguments; // indexes allocation.offsets
+  std::optional<jit::FnCapture> fn;
+  std::string name;
+};
+
+struct JobInfo {
+  Vector<Invocation> invocations;
+  Vector<size_t> dependencies;
+};
+
+static Graph<Operation *> build_op_graph(span<Operation *> ops) {
+  auto *context = ctx();
+  GraphBuilder<Operation *> graph;
+  for (Operation *op : ops) {
+    graph.addNode(op);
+  }
+
+  for (size_t source = 0; source < ops.size(); ++source) {
+    for (size_t target = 0; target < ops.size(); ++target) {
+      if (*context->op_happens_before(ops[source], ops[target])) {
+        graph.addEdge(NodeId{source}, NodeId{target});
+      }
+    }
+  }
+  return graph.finish();
+}
+
+static Vector<Operation *> linearize_ops(const Graph<Operation *> &graph) {
+  // reverse kahan topological sort, with memory usage tie breaker.
+  // traversing from the back the sort preferrs seen locations, as
+  // this moves last usages of a resource later in the reverse order
+  // (i.e. earlier in the forward order => eager destruction)
+  auto *context = ctx();
+  BitVector seen_loc(context->memory_index);
+  Vector<uint32_t> remaining_successors(graph.nodeCount());
+  Vector<NodeId> ready;
+  Vector<Operation *> order;
+  order.reserve(graph.nodeCount());
+
+  for (uint32_t i = 0; i < graph.nodeCount(); ++i) {
+    NodeId node{i};
+    remaining_successors[i] = graph.outdeg(node);
+    if (remaining_successors[i] == 0) {
+      ready.push_back(node);
+    }
+  }
+
+  const auto touches_seen_location = [&](const Operation *op) {
+    return std::ranges::any_of(op->arguments, [&](const MemoryLocation *loc) {
+      return seen_loc.test(loc->index);
+    });
+  };
+
+  while (!ready.empty()) {
+    auto next = std::ranges::max_element(ready, [&](NodeId lhs, NodeId rhs) {
+      Operation *left = graph.get(lhs);
+      Operation *right = graph.get(rhs);
+      const bool left_seen = touches_seen_location(left);
+      const bool right_seen = touches_seen_location(right);
+      if (left_seen != right_seen) {
+        return right_seen;
+      }
+      return *context->op_program_order(left, right);
+    });
+    const NodeId node = *next;
+    *next = ready.back();
+    ready.pop_back();
+
+    Operation *op = graph.get(node);
+    order.push_back(op);
+    for (const MemoryLocation *loc : op->arguments) {
+      seen_loc.set(loc->index);
+    }
+
+    for (EdgeId edge : graph.incoming(node)) {
+      const NodeId predecessor = graph.src(edge);
+      if (--remaining_successors[*predecessor] == 0) {
+        ready.push_back(predecessor);
+      }
+    }
+  }
+
+  assert(order.size() == graph.nodeCount());
+  std::ranges::reverse(order);
+  return order;
+}
+
+static Vector<JobInfo> linearize_jobs(Graph<Task *> graph) {
+  auto *context = ctx();
+  Model *model = &context->model;
+
   Vector<NodeId> order = graph::topological_sort(graph);
-
-  struct Invocation {
-    Vector<size_t> arguments; // indexes allocation.offsets
-    std::optional<jit::FnCapture> fn;
-    std::string name;
-  };
-
-  struct JobInfo {
-    Vector<Invocation> invocations;
-    Vector<size_t> dependencies;
-  };
 
   Vector<JobInfo> jobs;
   jobs.reserve(graph.nodeCount());
@@ -137,36 +215,40 @@ jit::Dylib end_ctx() {
         ops.push_back(m[op]);
       }
     });
-    std::ranges::sort(ops, [&](Operation *lhs, Operation *rhs) -> bool {
-      return *context->op_program_order(lhs, rhs);
-    });
 
-    job.invocations.reserve(ops.size());
-    for (uint32_t i = 0; i < ops.size(); ++i) {
+    Graph<Operation *> graph = build_op_graph(ops);
+    Vector<Operation *> linearized_ops = linearize_ops(graph);
 
+    job.invocations.reserve(linearized_ops.size());
+    for (uint32_t i = 0; i < linearized_ops.size(); ++i) {
+      const auto &op = linearized_ops[i];
       Vector<size_t> arguments;
-      for (MemoryLocation *loc : ops[i]->arguments) {
+      for (MemoryLocation *loc : op->arguments) {
         arguments.push_back(loc->index);
       }
-
       job.invocations.push_back(Invocation{
           .arguments = std::move(arguments),
-          .fn = ops[i]->fn,
-          .name = ops[i]->name,
+          .fn = op->fn,
+          .name = op->name,
       });
     }
   }
+  return jobs;
+}
 
+struct BssLayout {
+  size_t size;
+  size_t align;
+  Vector<size_t> offsets;
+};
+
+static BssLayout plan_memory_layout(span<MemoryLocation *const> locations,
+                                    span<const JobInfo> jobs) {
   // ### Memory Planning
-  struct MemoryAllocation {
-    size_t size;
-    size_t align;
-    Vector<size_t> offsets;
-  };
-  MemoryAllocation allocation;
+  BssLayout bss;
   { // host-memory-layout
     assert(locations.size() == ctx()->memory_index);
-    allocation.offsets.resize(locations.size());
+    bss.offsets.resize(locations.size());
     size_t maxAlign = alignof(JobHandle);
     size_t offset = sizeof(JobHandle) * jobs.size();
     // NOTE: simplest possible plan.
@@ -175,95 +257,55 @@ jit::Dylib end_ctx() {
       maxAlign = std::max(maxAlign, loc->align);
 
       offset = memory::align_up(offset, loc->align);
-      allocation.offsets[loc->index] = offset;
+      bss.offsets[loc->index] = offset;
       offset += loc->size;
     }
     offset = memory::align_up(offset, maxAlign);
-    allocation.size = offset;
-    allocation.align = maxAlign;
+    bss.size = offset;
+    bss.align = maxAlign;
   }
+  return bss;
+}
 
-  // ### tmp sync runtime.
+struct TryBindCall {
+  const BindInfo *info;
+  const char *name;
+  void *destination;
+  bool matched;
+};
 
-  jit::Module m;
-  jit::Pointer storage = m.storage(allocation.size, allocation.align);
+struct AcquireCall {
+  SubmitInfo *runtime;
+  JobHandle *result;
+};
 
-  { // constant initalizers.
-    jit::Function init =
-        m.def("init", jit::Linkage::Internal,
-              [&](jit::BodyBuilder &body, jit::Pointer) noexcept {
-                model->given([&](Any<MemoryLocation> loc, Any<Constant> c) {
-                  for (const auto &m : *context->const_initalized(loc, c)) {
-                    MemoryLocation *location = m[loc];
-                    Constant *constant = m[c];
-                    size_t offset = allocation.offsets[location->index];
-                    assert(location->size == constant->data.size());
+struct AddDependencyCall {
+  SubmitInfo *runtime;
+  JobHandle *job;
+  JobHandle *dependency;
+};
 
-                    // body.copy(storage + offset)
-                    body.store(storage + offset, constant->data.data(),
-                               location->size, location->align);
-                  }
-                });
-              });
-    m.on_load(init);
-  }
-  {
-    Vector<const MemoryLocation *> externals;
-    for (const MemoryLocation *loc : locations) {
-      if (loc->external) {
-        externals.push_back(loc);
-      }
+struct SubmitCall {
+  SubmitInfo *runtime;
+  JobHandle *job;
+  JobEntry entry;
+};
+
+struct Buildins {
+  jit::FnCapture try_bind;
+  jit::FnCapture acquire;
+  jit::FnCapture addDependency;
+  jit::FnCapture submit;
+};
+
+static Buildins capture_buildins() {
+  auto try_bind = jit::capture([](void *argument) noexcept {
+    auto &call = *static_cast<TryBindCall *>(argument);
+    if (!call.matched && std::strcmp(call.info->name, call.name) == 0) {
+      std::memcpy(call.destination, call.info->ptr, call.info->size);
+      call.matched = true;
     }
-    struct TryBindCall {
-      const BindInfo *info;
-      const char *name;
-      void *destination;
-      bool matched;
-    };
-
-    auto try_bind = jit::capture([](void *argument) noexcept {
-      auto &call = *static_cast<TryBindCall *>(argument);
-      if (!call.matched && std::strcmp(call.info->name, call.name) == 0) {
-        std::memcpy(call.destination, call.info->ptr, call.info->size);
-        call.matched = true;
-      }
-    });
-
-    m.def("bind", jit::Linkage::External,
-          [&](jit::BodyBuilder &body, jit::Pointer arg) noexcept {
-            jit::Pointer call =
-                body.alloca(sizeof(TryBindCall), alignof(TryBindCall));
-            body.store(call + offsetof(TryBindCall, info), arg);
-            body.store(call + offsetof(TryBindCall, matched), false);
-
-            for (const MemoryLocation *loc : externals) {
-              jit::Pointer name = m.constant(
-                  loc->name.c_str(), loc->name.size() + 1, alignof(char));
-              body.store(call + offsetof(TryBindCall, name), name);
-              body.store(call + offsetof(TryBindCall, destination),
-                         storage + allocation.offsets[loc->index]);
-              body.call(try_bind, call);
-            }
-          });
-  }
-
-  struct AcquireCall {
-    SubmitInfo *runtime;
-    JobHandle *result;
-  };
-
-  struct AddDependencyCall {
-    SubmitInfo *runtime;
-    JobHandle *job;
-    JobHandle *dependency;
-  };
-
-  struct SubmitCall {
-    SubmitInfo *runtime;
-    JobHandle *job;
-    JobEntry entry;
-  };
-
+  });
   jit::FnCapture acquire = jit::capture([](void *argument) noexcept {
     auto *call = static_cast<AcquireCall *>(argument);
     *call->result = call->runtime->acquire(call->runtime->scheduler);
@@ -280,7 +322,68 @@ jit::Dylib end_ctx() {
     call->runtime->submit(call->runtime->scheduler, *call->job, call->entry,
                           nullptr);
   });
+  return Buildins{
+      .try_bind = try_bind,
+      .acquire = acquire,
+      .addDependency = addDependency,
+      .submit = submit,
+  };
+}
 
+static void def_init(jit::Module &m, BssLayout &layout, jit::Pointer bss) {
+  auto *context = ctx();
+  Model *model = &context->model;
+  jit::Function init =
+      m.def("init", jit::Linkage::Internal,
+            [&](jit::BodyBuilder &body, jit::Pointer) noexcept {
+              model->given([&](Any<MemoryLocation> loc, Any<Constant> c) {
+                for (const auto &m : *context->const_initalized(loc, c)) {
+                  MemoryLocation *location = m[loc];
+                  Constant *constant = m[c];
+                  size_t offset = layout.offsets[location->index];
+                  assert(location->size == constant->data.size());
+
+                  // body.copy(storage + offset)
+                  body.store(bss + offset, constant->data.data(),
+                             location->size, location->align);
+                }
+              });
+            });
+  m.on_load(init);
+}
+
+static void def_bind(jit::Module &m, const BssLayout &layout, jit::Pointer bss,
+                     span<MemoryLocation *const> locations,
+                     const Buildins &buildins) {
+  Vector<const MemoryLocation *> externals;
+  for (const MemoryLocation *loc : locations) {
+    if (loc->external) {
+      externals.push_back(loc);
+    }
+  }
+
+  m.def("bind", jit::Linkage::External,
+        [&](jit::BodyBuilder &body, jit::Pointer arg) noexcept {
+          jit::Pointer call =
+              body.alloca(sizeof(TryBindCall), alignof(TryBindCall));
+          body.store(call + offsetof(TryBindCall, info), arg);
+          body.store(call + offsetof(TryBindCall, matched), false);
+
+          for (const MemoryLocation *loc : externals) {
+            jit::Pointer name = m.constant(loc->name.c_str(),
+                                           loc->name.size() + 1, alignof(char));
+            body.store(call + offsetof(TryBindCall, name), name);
+            body.store(call + offsetof(TryBindCall, destination),
+                       bss + layout.offsets[loc->index]);
+            body.call(buildins.try_bind, call);
+          }
+        });
+}
+
+static Vector<jit::Function> def_job_fns(jit::Module &m,
+                                         const BssLayout &layout,
+                                         jit::Pointer bss,
+                                         span<const JobInfo> jobs) {
   Vector<jit::Function> jobFns(jobs.size());
   for (size_t j = 0; j < jobs.size(); ++j) {
     const auto &job = jobs[j];
@@ -296,14 +399,20 @@ jit::Dylib end_ctx() {
                       sizeof(void *) * invoc.arguments.size(), alignof(void *));
                   for (size_t i = 0; i < invoc.arguments.size(); ++i) {
                     const size_t memoryIndex = invoc.arguments[i];
-                    const size_t offset = allocation.offsets[memoryIndex];
-                    body.store(argv + i * sizeof(void *), storage + offset);
+                    const size_t offset = layout.offsets[memoryIndex];
+                    body.store(argv + i * sizeof(void *), bss + offset);
                   }
                   body.call(invoc.fn.value(), argv);
                 }
               });
   }
+  return jobFns;
+}
 
+static void def_submit(jit::Module &m, const BssLayout &layout,
+                       jit::Pointer bss, span<const JobInfo> jobs,
+                       const Buildins &buildins) {
+  Vector<jit::Function> jobFns = def_job_fns(m, layout, bss, jobs);
   m.def("submit", jit::Linkage::External,
         [&](jit::BodyBuilder &body, jit::Pointer abi) {
           jit::Pointer addDependencyAbi = body.alloca(
@@ -317,17 +426,17 @@ jit::Dylib end_ctx() {
                 body.alloca(sizeof(AcquireCall), alignof(AcquireCall));
             body.store(acquireAbi + offsetof(AcquireCall, runtime), abi);
             body.store(acquireAbi + offsetof(AcquireCall, result),
-                       storage + j * sizeof(JobHandle));
-            body.call(acquire, acquireAbi);
+                       bss + j * sizeof(JobHandle));
+            body.call(buildins.acquire, acquireAbi);
 
             if (!job.dependencies.empty()) {
               body.store(addDependencyAbi + offsetof(AddDependencyCall, job),
-                         storage + j * sizeof(JobHandle));
+                         bss + j * sizeof(JobHandle));
               for (const size_t dep : job.dependencies) {
                 body.store(addDependencyAbi +
                                offsetof(AddDependencyCall, dependency),
-                           storage + dep * sizeof(JobHandle));
-                body.call(addDependency, addDependencyAbi);
+                           bss + dep * sizeof(JobHandle));
+                body.call(buildins.addDependency, addDependencyAbi);
               }
             }
 
@@ -335,11 +444,34 @@ jit::Dylib end_ctx() {
                 body.alloca(sizeof(SubmitCall), alignof(SubmitCall));
             body.store(submitAbi + offsetof(SubmitCall, runtime), abi);
             body.store(submitAbi + offsetof(SubmitCall, job),
-                       storage + j * sizeof(JobHandle));
+                       bss + j * sizeof(JobHandle));
             body.store(submitAbi + offsetof(SubmitCall, entry), jobFns[j]);
-            body.call(submit, submitAbi);
+            body.call(buildins.submit, submitAbi);
           }
         });
+}
+
+jit::Dylib end_ctx() {
+
+  auto *context = ctx();
+  Model *model = &context->model;
+  auto locations = model->all_of<MemoryLocation>();
+
+  record_destructors(locations); // modifies model.
+
+  Graph graph = build_task_graph();
+  Vector<JobInfo> jobs = linearize_jobs(graph);
+  BssLayout layout = plan_memory_layout(locations, jobs);
+
+  // ### tmp sync runtime.
+
+  Buildins buildins = capture_buildins();
+
+  jit::Module m;
+  jit::Pointer bss = m.storage(layout.size, layout.align);
+  def_init(m, layout, bss);
+  def_bind(m, layout, bss, locations, buildins);
+  def_submit(m, layout, bss, jobs, buildins);
 
   jit::Dylib dylib = m.compile();
   assert(!dylib.bytes().empty());

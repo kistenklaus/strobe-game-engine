@@ -25,31 +25,24 @@ int main() {
 
   flowlog::begin();
 
-  flowlog::Object<int *> out = flowlog::external<int *>("out");
-
   flowlog::Object<int> sum = 0;
 
   for (uint32_t j = 0; j < 16; ++j) {
 
-    // flowlog::fork();
+    flowlog::fork();
 
     flowlog::Object<int> x = 0;
     for (uint32_t i = 0; i < 100; ++i) {
       flowlog::op([](int &x) noexcept { x += 1; }, x);
     }
 
-    // flowlog::fork();
+    flowlog::fork();
 
     flowlog::op([](int &sum, const int &x) noexcept { sum += x; }, sum, x);
   }
 
   flowlog::named_op(
-      "print",
-      [](int *&out, const int &sum) {
-        *out = sum;
-        // fmt::println("sum = {}", sum);
-      },
-      out, sum);
+      "print", [](const int &sum) { fmt::println("sum = {}", sum); }, sum);
 
   auto dylib = flowlog::end();
 
@@ -105,21 +98,23 @@ int main() {
 
   jit::LoadedDylib loaded = dylib.open();
 
-  int res = 0;
-  int *ptr = &res;
+  // int res = 0;
+  // int *ptr = &res;
 
-  flowlog::BindInfo bindInfo{
-      .name = "out",
-      .ptr = &ptr,
-      .size = sizeof(int *),
-  };
-  loaded.get("bind")(&bindInfo);
+  // flowlog::BindInfo bindInfo{
+  //     .name = "out",
+  //     .ptr = &ptr,
+  //     .size = sizeof(int *),
+  // };
+  // loaded.get("bind")(&bindInfo);
 
   jit::native_function submit = loaded.get("submit");
 
   const auto start = std::chrono::steady_clock::now();
-  submit(&abi);
-  FrameMark;
+  constexpr uint32_t ITERATIONS = 1000;
+  for (uint32_t i = 0; i < ITERATIONS; ++i) {
+    submit(&abi);
+  }
   scheduler.stop();
   const auto end = std::chrono::steady_clock::now();
 
@@ -127,9 +122,7 @@ int main() {
       "took {}us",
       std::chrono::duration_cast<std::chrono::duration<double, std::micro>>(
           end - start)
-          .count());
+          .count() / ITERATIONS);
 
   dylib.write("/tmp/flowlog.so");
-
-  fmt::println("result :  {}", res);
 }
