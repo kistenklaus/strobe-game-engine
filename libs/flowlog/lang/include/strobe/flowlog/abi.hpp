@@ -27,4 +27,9 @@ struct BindInfo {
   size_t size;
 };
 
+struct TouchInfo {
+  const char *name;
+  JobHandle jid; // Swapped with the external's stored handle on a match.
+};
+
 } // namespace strobe::flowlog

@@ -1,9 +1,9 @@
 # Flowlog Lang multishot API contract
 
-This specification defines the proposed semantics of the dylib entry points
-`read`, `write`, and `modify`, and the recording operation `static_op`. Signatures
-and C++ wrappers in the examples are illustrative. **MUST** identifies a
-requirement. **MAY** identifies an implementation choice.
+This specification defines external binding and synchronization through
+`bind`, `touch`, and `submit`. It also defines the proposed recording operation
+`static_op`. **MUST** identifies a requirement. **MAY** identifies an
+implementation choice.
 
 ## Execution model
 
@@ -12,157 +12,135 @@ A **loaded instance** owns the state created by its load-time `init`. A
 for a submission identify that execution of the jobs. The instance may have
 several submissions in flight, subject to its scheduling and storage plan.
 
-Host calls on one instance have a serial order. A submission observes the
-external registrations that precede that call in this order. Jobs from any of
-those calls may execute concurrently when their dependencies permit it.
+The caller MUST serialize `bind`, `touch`, and `submit` calls on one loaded
+instance and use the same scheduler for all its job handles. Scheduled jobs
+may execute concurrently when their dependencies permit it. The caller MUST
+keep the instance loaded until all its graph jobs have completed.
 
-In this document, `A → B` means the execution of `B` is ordered after completion
-of `A`. A path of such dependencies is sufficient to establish the same order.
-If an access occurs on the device, its completion is the completion of the
-device access. Completion of a host job that queued the access only orders the
-queuing work. The synchronization implementing an access dependency must
-provide the visibility required by the affected resource and execution domains.
+In this document, `A → B` means that `B` executes after `A` completes and can
+observe its writes. A path of dependencies is sufficient to establish the
+same order. The current external synchronization contract covers host jobs.
+Ordering device accesses requires a completion that covers the device work
+itself.
 
-## External access modes
+When submissions share an internal location or reuse a physical storage slot,
+Flowlog MUST order conflicting accesses consistently with submission order.
+Accesses conflict when they overlap in storage and at least one may write.
 
-An **external** is a named logical resource with a binding established before
-its use. The binding is stable for the loaded instance. For a pointer binding,
-the declared effects concern the resource reached through that binding. The
-host can change the resource's contents through ordered accesses.
+## External bindings
 
-The access mode on `read`, `write`, or `modify` describes the **host job supplied
-by the caller**. Flowlog jobs have their own access declarations in the recorded
-graph. A declaration covers every access that can occur, including conditional
-accesses. If two names refer to overlapping storage, the model must represent
-their shared resource identity or the caller must order the conflicting uses.
+An **external** is a logical resource declared with `external<T>(name)`.
+External names MUST be unique in the recorded graph. The caller MUST bind each
+external once before the first submission. The binding is stable for the
+lifetime of the loaded instance.
 
-| Entry point | Host job's declared access | Earlier Flowlog accesses the host job must wait for | Later Flowlog accesses that must wait for the host job |
-| --- | --- | --- | --- |
-| `read` | May read the current contents. | Writes and modifications. | Writes and modifications. |
-| `write` | May write the contents. The write has no input dependency on the previous contents. | Reads, writes, and modifications. | Reads, writes, and modifications. |
-| `modify` | May read and write the current contents. | Reads, writes, and modifications. | Reads, writes, and modifications. |
+`bind` copies `size` bytes from `ptr` into the instance's storage for the
+external. The caller MUST supply the external's name, a readable representation
+of a valid `T` value, and `sizeof(T)` bytes. The byte copy MUST establish a
+valid value in that storage. For a pointer external, `ptr` in `BindInfo` points
+to the pointer value being copied. The host can change the pointed-to contents
+from ordered jobs. The caller MUST keep the referenced storage valid for all
+accesses.
 
-Two accesses conflict when they refer to overlapping storage and at least one
-access may write. `write` and `modify` therefore have the same ordering rules.
-Their distinction records whether the old contents are an input. An op that
-uses the old contents to produce the new contents declares `modify`.
+Flowlog tracks access by logical resource identity. The caller MUST order
+conflicting accesses to overlapping storage bound under different names
+unless the graph already orders them. Flowlog operations MUST declare their
+actual access to the pointed-to storage, including writes through a pointer
+whose value stays the same.
 
-## `read`, `write`, and `modify`
+## `touch`
 
-Each call is a single exchange. It registers a host job as a user of the named
-external and writes back one prerequisite handle for that host job. The
-semantics are the same before the first submission, between submissions, and
-after a submission has returned.
+`touch` exchanges one host job handle with the handle stored for a named
+external. The host job may read or write the external. The handoff orders that
+job with respect to every graph access to the external.
 
 ```cpp
-struct ExternalAccess {
+struct TouchInfo {
   const char* name;
   JobHandle jid;
 };
-
-// Illustrative dylib calls. The request layout is shared by all three.
-read(&access);
-write(&access);
-modify(&access);
 ```
 
 ### Preconditions
 
-1. `name` identifies an external with a valid binding in this instance. The
-   request and name storage are valid for the duration of the call.
-2. The input `jid` identifies an acquired host job in the scheduler used by the
-   instance. The job is still open to dependency registration. Its eventual
-   execution conforms to the chosen access mode.
-3. If this call replaces a registration for the same external, the caller
-   guarantees ordering for any earlier host access that still conflicts with
-   future Flowlog work. A sufficient condition is that the replacement job waits
-   for that access and its mode covers every relevant conflict of the replaced
-   registration. Observing completion of the earlier access before the
-   replacement is also sufficient.
-4. The caller supplies and submits the host job. The host and Flowlog
-   dependencies together must admit an acyclic execution.
+1. `name` MUST identify a bound external in this instance. The request and
+   the null-terminated name MUST be valid for the duration of the call.
+   An unknown name is undefined behavior.
+2. The input `jid` MUST identify a host job acquired from the instance's
+   scheduler. The job MUST still be open to dependency registration.
+3. Before the first `submit` and after each `submit`, the caller MUST make at
+   most one `touch` call per external before the next submission. To cover
+   several host jobs with one call, the registered job's completion MUST imply
+   completion of all their accesses. Each access MUST also follow the returned
+   prerequisite when one exists.
+4. The caller MUST submit the registered host job. The combined host and
+   graph dependencies MUST be acyclic.
 
-### Registration and later submissions
+### Handle exchange
 
-Let `H` be the original value of `jid`. Flowlog MUST record `(H, mode)` as the
-current registration for the external before writing the result to `jid`.
-Each external has one current host registration. A later call for that external
-replaces it. A registration stays in effect until it is replaced or the loaded
-instance shuts down.
+Each external has one stored handle, initialized to `no_job` when the dylib
+loads. `touch` stores the incoming handle and writes the previous handle into
+`info.jid`. Before the first submission, the returned handle is `no_job`.
+After a submission, it is the completion handle for the external in that
+submission. The returned job may already have completed.
 
-For every subsequent submit that observes the registration, Flowlog MUST order
-each conflicting access `F` in that submission after `H`. It MAY satisfy this
-by adding dependencies to the earliest conflicting jobs and using existing
-paths to cover the rest. The guarantee is `H → F` for every conflicting access.
-Registering a job between submissions affects later submissions. Jobs from an
-earlier submission retain the dependencies established when that submission was
-scheduled.
+The caller MUST keep the incoming handle. If `info.jid` is different from
+`no_job`, the caller MUST register it as a prerequisite of the host job
+before submitting that job.
 
-The overwrite rule concerns host registrations. Flowlog tracks its own accesses
-across submissions independently. For conflicting uses of a shared location,
-it MUST order the use in the earlier submission before the use in the later
-submission. This applies to internal locations and physical slots selected for
-reuse. Callers need only register the host work that participates in the
-external handoff.
+### Ordering across submissions
 
-For example, replacing a registered writer with a reader that depends on that
-writer is insufficient by itself if a future Flowlog reader could run while
-the host writer is still active. The new read registration permits read/read
-overlap. The caller can keep a write-capable registration that covers the
-writer, or arrange for the writer to finish before the future Flowlog reader.
+Each submission has a logical begin and end for each external. Flowlog MUST
+order every graph access to that external after its begin and before its end.
 
-### Returned dependency
+- At submission, the external's begin MUST wait for the handle currently
+  stored for that external, if any. This orders the registered host job
+  before every graph access in the submission.
+- Before `submit` returns, Flowlog MUST publish the external's end-job
+  handle into the same slot. Completion of that handle MUST imply that all
+  accesses to the external in that submission have completed.
+- When there is no intervening `touch`, the next submission uses the previous
+  submission's completion as its prerequisite. Consecutive submissions are
+  ordered for that external even when both only read it.
 
-Let `C` be the set of Flowlog accesses from preceding submissions that conflict
-with the declared access of `H` to this external. It includes previously
-completed accesses. The output `jid` obeys the following rules.
+Flowlog MAY place either marker in an existing job when that job provides the
+required ordering. If the external has several unordered final users, Flowlog
+MAY publish a join job that completes after all of them. Jobs using unrelated
+resources can overlap where the graph allows it.
 
-1. If `C` is empty, Flowlog MUST leave `jid` equal to `H`. This includes a call
-   before the first submission.
-2. Otherwise, Flowlog MUST write a single scheduler handle `P` distinct from
-   `H`. Completion of `P` MUST imply completion of every access in `C`. A
-   completion that has already occurred satisfies the dependency.
-3. If a single final conflicting job's completion covers `C`, Flowlog MUST
-   return that job's handle. If several unordered final jobs remain, Flowlog
-   MUST return the handle of a noop join job that depends on each of them. A join
-   completes after all its prerequisites finish. A device access must be
-   represented by a completion handle that covers the device work itself.
+### Example
 
-The guarantee covers earlier submissions whose relevant accesses are still
-outstanding, even when the most recent submission has no corresponding access.
-For a host reader, a final writer's handle can be sufficient while earlier
-Flowlog readers continue. For a host writer or modifier, the returned handle
-must also cover outstanding readers.
-
-**Caller obligation.** Preserve `H`. If the returned handle differs from `H`,
-add it as a prerequisite of `H` before submitting `H`. Equality means there is
-no dependency to add. In particular, adding `(H, H)` would leave the scheduler
-job waiting for its own completion.
+The graph declares `external<int*>("output")` and writes through the pointer.
+The host binds a pointer to its result storage once, then schedules one reader
+per submission. `loaded`, `scheduler`, and `submit_info` refer to the same
+loaded instance and scheduler.
 
 ```cpp
-// Host writes the snapshot before Flowlog consumes it.
-JobHandle copy = scheduler.acquire();
-ExternalAccess publish{"snapshot", copy};
-graph.write(&publish);
-if (publish.jid != copy) {
-  scheduler.add_dependency(copy, publish.jid);
-}
-scheduler.submit(copy, copy_snapshot);
-graph.submit();
+int result = 0;
+int* ptr = &result;
+flowlog::BindInfo binding{"output", &ptr, sizeof(ptr)};
+loaded.get("bind")(&binding);
 
-// Returning the snapshot to the pool grants permission to overwrite it.
-JobHandle reclaim = scheduler.acquire();
-ExternalAccess release{"snapshot", reclaim};
-graph.write(&release);
-if (release.jid != reclaim) {
-  scheduler.add_dependency(reclaim, release.jid);
+auto submit = loaded.get("submit");
+auto touch = loaded.get("touch");
+
+for (unsigned frame = 0; frame < frame_count; ++frame) {
+  submit(&submit_info);
+
+  auto reader = scheduler.acquire();
+  flowlog::TouchInfo access{
+      "output", std::bit_cast<flowlog::JobHandle>(reader)};
+  touch(&access);
+  if (access.jid != flowlog::no_job) {
+    scheduler.addDependency(reader, std::bit_cast<sync::job_id>(access.jid));
+  }
+  scheduler.submit(reader, [ptr]() noexcept { consume(*ptr); });
 }
-scheduler.submit(reclaim, return_snapshot_to_pool);
 ```
 
-The reclaim job operates on the snapshot associated with that submission. The
-host implementation owns the identity, publication, and pool management of the
-snapshot. Flowlog supplies the ordering guarantees at the handoff.
+The graph's end job precedes the reader for that frame. That reader precedes
+the next frame's first access to the same output. The host keeps `result`
+alive until the last reader and graph job that use it have completed.
 
 ## `static_op`
 

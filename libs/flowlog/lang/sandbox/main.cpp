@@ -25,6 +25,8 @@ int main() {
 
   flowlog::begin();
 
+  auto out = flowlog::external<int *>("output");
+
   flowlog::Object<int> sum = 0;
 
   for (uint32_t j = 0; j < 16; ++j) {
@@ -42,7 +44,12 @@ int main() {
   }
 
   flowlog::named_op(
-      "print", [](const int &sum) { fmt::println("sum = {}", sum); }, sum);
+      "print",
+      [](int *&out, const int &sum) {
+        *out = sum;
+        // fmt::println("sum = {}", sum);
+      },
+      out, sum);
 
   auto dylib = flowlog::end();
 
@@ -73,7 +80,7 @@ int main() {
   sync::allocator allocator;
   sync::JobScheduler scheduler{&allocator, 8};
 
-  flowlog::SubmitInfo abi{
+  flowlog::SubmitInfo submitInfo{
       .scheduler = &scheduler,
       .acquire = [](void *scheduler) noexcept -> flowlog::JobHandle {
         const sync::job_id id =
@@ -98,22 +105,39 @@ int main() {
 
   jit::LoadedDylib loaded = dylib.open();
 
-  // int res = 0;
-  // int *ptr = &res;
-
-  // flowlog::BindInfo bindInfo{
-  //     .name = "out",
-  //     .ptr = &ptr,
-  //     .size = sizeof(int *),
-  // };
-  // loaded.get("bind")(&bindInfo);
+  int res = 0;
+  int *ptr = &res;
+  flowlog::BindInfo bindInfo{
+      .name = "output",
+      .ptr = &ptr,
+      .size = sizeof(int *),
+  };
+  loaded.get("bind")(&bindInfo);
 
   jit::native_function submit = loaded.get("submit");
+  jit::native_function touch = loaded.get("touch");
 
   const auto start = std::chrono::steady_clock::now();
   constexpr uint32_t ITERATIONS = 1000;
   for (uint32_t i = 0; i < ITERATIONS; ++i) {
-    submit(&abi);
+    submit(&submitInfo);
+    {
+
+      auto jid = scheduler.acquire();
+      flowlog::TouchInfo info{
+          .name = "output",
+          .jid = std::bit_cast<flowlog::JobHandle>(jid),
+      };
+      touch(&info);
+      if (info.jid != flowlog::no_job) {
+        scheduler.addDependency(jid, std::bit_cast<sync::job_id>(info.jid));
+      }
+
+      scheduler.submit(jid, [ptr]() noexcept {
+        const int res = *ptr;
+        fmt::println("res = {}", res);
+      });
+    }
   }
   scheduler.stop();
   const auto end = std::chrono::steady_clock::now();
@@ -122,7 +146,8 @@ int main() {
       "took {}us",
       std::chrono::duration_cast<std::chrono::duration<double, std::micro>>(
           end - start)
-          .count() / ITERATIONS);
+              .count() /
+          ITERATIONS);
 
   dylib.write("/tmp/flowlog.so");
 }

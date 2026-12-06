@@ -1,6 +1,7 @@
 #pragma once
 
 #include "strobe/core/memory/allocator_traits.hpp"
+#include "strobe/core/memory/mallocator.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -38,7 +39,7 @@ namespace strobe {
  * \attention 3. Allocation, deallocation, release(), and destruction must not
  * execute concurrently.
  */
-template <std::size_t BlockSize, std::size_t BlockAlign, Allocator A,
+template <std::size_t BlockSize, std::size_t BlockAlign, Allocator A = Mallocator,
           typename GrowthFactor = std::ratio<2, 1>>
 class MonotonicPoolResource {
 public:

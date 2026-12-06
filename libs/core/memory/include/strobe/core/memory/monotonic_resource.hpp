@@ -31,7 +31,7 @@ namespace strobe {
  * \attention 1. Allocation, deallocation, release(), and destruction must not
  * execute concurrently.
  */
-template <Allocator Upstream> class MonotonicResource {
+template <Allocator Upstream = Mallocator> class MonotonicResource {
 private:
   using upstream_type = Upstream;
   using upstream_traits = AllocatorTraits<upstream_type>;
