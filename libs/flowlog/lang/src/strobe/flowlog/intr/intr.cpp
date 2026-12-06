@@ -13,9 +13,9 @@
 #include "strobe/jit//module.hpp"
 #include "strobe/jit/jit.hpp"
 #include <algorithm>
-#include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <stdexcept>
 #include <tracy/Tracy.hpp>
 
 namespace strobe::flowlog::intr {
@@ -209,6 +209,25 @@ static Vector<JobInfo> linearize_jobs(Graph<Task *> graph) {
           std::distance(order.begin(), std::ranges::find(order, src));
       job.dependencies.push_back(index);
     }
+
+    const size_t job_index = jobs.size() - 1;
+    model->given([&](Any<Task> predecessor) {
+      for (const auto &match :
+           *context->inter_submit_dependency(predecessor, task)) {
+        Task *previous_task = match[predecessor];
+        const auto previous_node = std::ranges::find_if(
+            order, [&](NodeId id) { return graph.get(id) == previous_task; });
+        const size_t previous_index =
+            std::distance(order.begin(), previous_node);
+        // Reduced cross-submit edges can use slots that still hold old handles.
+        if (previous_node == order.end() || previous_index < job_index) {
+          throw std::logic_error(
+              "Flowlog cannot reuse the previous job handle");
+        }
+        job.dependencies.push_back(previous_index);
+      }
+    });
+
     Vector<Operation *> ops;
     model->given([&](Any<Operation> op) noexcept {
       for (const auto &m : *context->task_contains(task, op)) {
@@ -276,7 +295,7 @@ struct TryBindCall {
 
 struct AcquireCall {
   SubmitInfo *runtime;
-  JobHandle *result;
+  JobHandle result;
 };
 
 struct AddDependencyCall {
@@ -308,13 +327,16 @@ static Buildins capture_buildins() {
   });
   jit::FnCapture acquire = jit::capture([](void *argument) noexcept {
     auto *call = static_cast<AcquireCall *>(argument);
-    *call->result = call->runtime->acquire(call->runtime->scheduler);
+    call->result = call->runtime->acquire(call->runtime->scheduler);
   });
 
   jit::FnCapture addDependency = jit::capture([](void *argument) noexcept {
     auto *call = static_cast<AddDependencyCall *>(argument);
-    call->runtime->add_dependency(call->runtime->scheduler, *call->job,
-                                  *call->dependency);
+    const JobHandle dependency = *call->dependency;
+    if (dependency != no_job) {
+      call->runtime->add_dependency(call->runtime->scheduler, *call->job,
+                                    dependency);
+    }
   });
 
   jit::FnCapture submit = jit::capture([](void *argument) noexcept {
@@ -330,12 +352,16 @@ static Buildins capture_buildins() {
   };
 }
 
-static void def_init(jit::Module &m, BssLayout &layout, jit::Pointer bss) {
+static void def_init(jit::Module &m, BssLayout &layout, jit::Pointer bss,
+                     size_t job_count) {
   auto *context = ctx();
   Model *model = &context->model;
   jit::Function init =
       m.def("init", jit::Linkage::Internal,
             [&](jit::BodyBuilder &body, jit::Pointer) noexcept {
+              for (size_t j = 0; j < job_count; ++j) {
+                body.store(bss + j * sizeof(JobHandle), no_job);
+              }
               model->given([&](Any<MemoryLocation> loc, Any<Constant> c) {
                 for (const auto &m : *context->const_initalized(loc, c)) {
                   MemoryLocation *location = m[loc];
@@ -415,36 +441,40 @@ static void def_submit(jit::Module &m, const BssLayout &layout,
   Vector<jit::Function> jobFns = def_job_fns(m, layout, bss, jobs);
   m.def("submit", jit::Linkage::External,
         [&](jit::BodyBuilder &body, jit::Pointer abi) {
+          jit::Pointer acquireAbi =
+              body.alloca(sizeof(AcquireCall), alignof(AcquireCall));
+          body.store(acquireAbi + offsetof(AcquireCall, runtime), abi);
+          const jit::Pointer current_job =
+              acquireAbi + offsetof(AcquireCall, result);
+
           jit::Pointer addDependencyAbi = body.alloca(
               sizeof(AddDependencyCall), alignof(AddDependencyCall));
           body.store(addDependencyAbi + offsetof(AddDependencyCall, runtime),
                      abi);
+          body.store(addDependencyAbi + offsetof(AddDependencyCall, job),
+                     current_job);
 
           for (size_t j = 0; j < jobs.size(); ++j) {
             const auto &job = jobs[j];
-            jit::Pointer acquireAbi =
-                body.alloca(sizeof(AcquireCall), alignof(AcquireCall));
-            body.store(acquireAbi + offsetof(AcquireCall, runtime), abi);
-            body.store(acquireAbi + offsetof(AcquireCall, result),
-                       bss + j * sizeof(JobHandle));
             body.call(buildins.acquire, acquireAbi);
 
-            if (!job.dependencies.empty()) {
-              body.store(addDependencyAbi + offsetof(AddDependencyCall, job),
-                         bss + j * sizeof(JobHandle));
-              for (const size_t dep : job.dependencies) {
-                body.store(addDependencyAbi +
-                               offsetof(AddDependencyCall, dependency),
-                           bss + dep * sizeof(JobHandle));
-                body.call(buildins.addDependency, addDependencyAbi);
-              }
+            // Earlier slots hold current handles. This slot and later slots
+            // still hold previous handles.
+            for (const size_t dep : job.dependencies) {
+              body.store(addDependencyAbi +
+                             offsetof(AddDependencyCall, dependency),
+                         bss + dep * sizeof(JobHandle));
+              body.call(buildins.addDependency, addDependencyAbi);
             }
+
+            // A previous dependency may read this job's own slot.
+            const jit::Pointer job_slot = bss + j * sizeof(JobHandle);
+            body.copy<JobHandle>(job_slot, current_job);
 
             jit::Pointer submitAbi =
                 body.alloca(sizeof(SubmitCall), alignof(SubmitCall));
             body.store(submitAbi + offsetof(SubmitCall, runtime), abi);
-            body.store(submitAbi + offsetof(SubmitCall, job),
-                       bss + j * sizeof(JobHandle));
+            body.store(submitAbi + offsetof(SubmitCall, job), job_slot);
             body.store(submitAbi + offsetof(SubmitCall, entry), jobFns[j]);
             body.call(buildins.submit, submitAbi);
           }
@@ -469,7 +499,7 @@ jit::Dylib end_ctx() {
 
   jit::Module m;
   jit::Pointer bss = m.storage(layout.size, layout.align);
-  def_init(m, layout, bss);
+  def_init(m, layout, bss, jobs.size());
   def_bind(m, layout, bss, locations, buildins);
   def_submit(m, layout, bss, jobs, buildins);
 

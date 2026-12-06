@@ -2,10 +2,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace strobe::flowlog {
 
 using JobHandle = std::uint64_t;
+
+static constexpr JobHandle no_job = std::numeric_limits<JobHandle>::max();
 
 using JobEntry = void (*)(void *argument) noexcept;
 

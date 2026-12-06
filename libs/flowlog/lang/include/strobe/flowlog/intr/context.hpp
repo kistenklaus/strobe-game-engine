@@ -34,6 +34,8 @@ public:
         task_contains(model.def<Task, Operation>()),             //
         task_happens_before(model.def<Task, Task>()),            //
         task_dependency(model.def<Task, Task>()),                //
+        inter_submit_happens_before(model.def<Task, Task>()),    //
+        inter_submit_dependency(model.def<Task, Task>()),        //
         pending_task_entry(nullptr),                            //
         pending_task_entry_weak(false)
 
@@ -244,6 +246,39 @@ public:
             task_happens_before(a, b) && !task_happens_before_indirect(a, b);
       });
     }
+
+    {
+      auto task_reads = model.def<Task, MemoryLocation>();
+      auto task_writes = model.def<Task, MemoryLocation>();
+      model.given([&](Any<Task> task, Any<Operation> op, Any<MemoryLocation> loc) {
+        task_reads(task, loc) |= task_contains(task, op) && op_reads(op, loc);
+        task_writes(task, loc) |= task_contains(task, op) && op_writes(op, loc);
+      });
+
+      // The first task is in the previous submission and the second is in
+      // the current one. Paths between them cross the boundary once.
+      model.given([&](Any<Task> a, Any<Task> b, Any<MemoryLocation> loc) {
+        inter_submit_happens_before(a, b) |=
+            task_reads(a, loc) && task_writes(b, loc);
+        inter_submit_happens_before(a, b) |=
+            task_writes(a, loc) && task_reads(b, loc);
+        inter_submit_happens_before(a, b) |=
+            task_writes(a, loc) && task_writes(b, loc);
+      });
+
+      auto inter_submit_indirect = model.def<Task, Task>();
+      model.given([&](Any<Task> a, Any<Task> b, Any<Task> c) {
+        inter_submit_indirect(a, b) |=
+            task_happens_before(a, c) && inter_submit_happens_before(c, b);
+        inter_submit_indirect(a, b) |=
+            inter_submit_happens_before(a, c) && task_happens_before(c, b);
+      });
+      model.given([&](Any<Task> a, Any<Task> b) {
+        inter_submit_happens_before(a, b) |= inter_submit_indirect(a, b);
+        inter_submit_dependency(a, b) |=
+            inter_submit_happens_before(a, b) && !inter_submit_indirect(a, b);
+      });
+    }
   }
 
   [[nodiscard]] Operation *emit_op(jit::FnCapture fn) noexcept {
@@ -315,6 +350,8 @@ public:
   Relation<Task, Operation> task_contains;
   Relation<Task, Task> task_happens_before;
   Relation<Task, Task> task_dependency;
+  Relation<Task, Task> inter_submit_happens_before;
+  Relation<Task, Task> inter_submit_dependency;
   Task *pending_task_entry;
   bool pending_task_entry_weak;
 };
