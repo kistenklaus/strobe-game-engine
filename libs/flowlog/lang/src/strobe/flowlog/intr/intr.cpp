@@ -61,16 +61,15 @@ MemoryLocation *make_const_memory(span<const std::byte> data, size_t align) {
 
 static void record_destructors(span<MemoryLocation *const> locations) {
   for (const auto &loc : locations) {
-    if (loc->external) {
-      continue;
-    }
     intr::task_fork(true);
     Operation *op;
-    if (loc->destructor.has_value()) {
+    if (!loc->external && loc->destructor.has_value()) {
       op = emit_op(loc->destructor.value());
     } else {
       op = emit_noop();
     }
+    op->tag = OperationTag::LifetimeEnd;
+    loc->end = op;
     op->arguments.push_back(loc);
     modifies_memory(op, loc);
   }

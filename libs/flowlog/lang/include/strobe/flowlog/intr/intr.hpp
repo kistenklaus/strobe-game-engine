@@ -10,6 +10,7 @@ void begin_ctx();
 [[nodiscard]] Context *ctx() noexcept;
 
 [[nodiscard]] Operation *emit_op(jit::FnCapture fn) noexcept;
+[[nodiscard]] Operation *emit_noop() noexcept;
 
 void reads_memory(Operation *op, MemoryLocation *loc) noexcept;
 void writes_memory(Operation *op, MemoryLocation *loc) noexcept;
@@ -35,6 +36,8 @@ template <typename T>
     void *dst = argv[0];
     std::memcpy(dst, const_value, sizeof(T));
   }));
+  op->tag = OperationTag::LifetimeBegin;
+  memory->begin = op;
   op->arguments.push_back(memory);
   writes_memory(op, memory);
   op->arguments.push_back(const_memory);

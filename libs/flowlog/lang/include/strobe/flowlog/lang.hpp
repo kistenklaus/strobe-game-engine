@@ -21,6 +21,13 @@ inline void begin() {
 template <typename T> Object<T> external(std::string_view name) {
   intr::MemoryLocation *loc = intr::make_memory(sizeof(T), alignof(T), name);
   loc->external = true;
+
+  intr::Operation *op = intr::emit_noop();
+  op->tag = intr::OperationTag::LifetimeBegin;
+  op->arguments.push_back(loc);
+  intr::modifies_memory(op, loc);
+  loc->begin = op;
+
   return Object<T>{loc};
 }
 
@@ -43,12 +50,14 @@ inline auto named_op(std::string_view name, Fn, Args &&...args)
         static_cast<call_operator_return_t<Fn> *>(argv[0]),
         std::apply(Fn{}, tuple));
   }));
+  op->tag = intr::OperationTag::LifetimeBegin;
   op->name = name;
 
   using return_type = call_operator_return_t<Fn>;
   intr::MemoryLocation *return_loc =
       intr::make_memory(sizeof(return_type), alignof(return_type),
                         fmt::format("_call_operator_return_t<{}>", op->name));
+  return_loc->begin = op;
 
   if constexpr (!std::is_trivially_destructible_v<return_type>) {
     return_loc->destructor = jit::capture([](void *arg) noexcept {

@@ -8,6 +8,8 @@
 
 namespace strobe::flowlog::intr {
 
+class Operation;
+
 class MemoryLocation : public Entity {
 public:
   explicit MemoryLocation(size_t index, size_t size, size_t align,
@@ -22,6 +24,8 @@ public:
   bool external = false;
 
   std::optional<jit::FnCapture> destructor = std::nullopt;
+  Operation* begin = nullptr;
+  Operation* end = nullptr;
 };
 
 }; // namespace strobe::flowlog::intr
