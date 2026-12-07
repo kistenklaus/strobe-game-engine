@@ -4,21 +4,29 @@
 #include "strobe/flowlog/entity.hpp"
 #include "strobe/flowlog/intr/memory_location.hpp"
 #include "strobe/jit/jit.hpp"
+#include <cstddef>
 #include <optional>
+#include <variant>
 
 namespace strobe::flowlog::intr {
 
 using fnp = void (*)(void **argv) noexcept;
 
-enum class OperationTag { None, LifetimeBegin, LifetimeEnd };
+
+using OpArgument = std::variant<MemoryLocation *, Vector<std::byte>>;
 
 class Operation : public Entity {
 public:
-  explicit Operation(jit::FnCapture fn) noexcept : fn(fn) {}
-  explicit Operation() noexcept : fn(std::nullopt) {}
-  OperationTag tag = OperationTag::None;
+  explicit Operation(size_t index,
+                     std::optional<jit::FnCapture> fn = std::nullopt) noexcept
+      : index(index), fn(fn) {}
+
+  size_t index;
   std::optional<jit::FnCapture> fn;
-  Vector<MemoryLocation *> arguments;
+  Vector<OpArgument> arguments;
+  MemoryLocation *returns = nullptr;
+  MemoryLocation *discards = nullptr;
+
   std::string name;
 };
 

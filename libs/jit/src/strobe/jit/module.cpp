@@ -121,6 +121,8 @@ std::unique_ptr<llvm::TargetMachine> createTargetMachine(llvm::Module &module) {
   }
 
   llvm::TargetOptions options;
+  // The generated shared object has no CRT startup code to run .ctors.
+  options.UseInitArray = true;
   std::unique_ptr<llvm::TargetMachine> target_machine(
       target->createTargetMachine(triple, cpu, features.getString(), options,
                                   llvm::Reloc::PIC_, std::nullopt,
@@ -477,6 +479,29 @@ void BodyBuilder::call(Function function, Pointer argument) noexcept {
   llvm::IRBuilder<> builder(m_owner->body(m_function_id));
   llvm::Value *argument_value = m_owner->resolve(argument, builder);
   builder.CreateCall(callee, {argument_value});
+}
+
+void BodyBuilder::switch_call(Pointer selector, std::span<const Function> cases,
+                              Pointer argument) noexcept {
+  auto *function = m_owner->resolve(Function{m_owner, m_function_id});
+  llvm::IRBuilder<> builder(&function->getEntryBlock());
+  auto *index = builder.CreateAlignedLoad(
+      builder.getInt32Ty(), m_owner->resolve(selector, builder),
+      llvm::Align(alignof(std::uint32_t)));
+  auto *argument_value = m_owner->resolve(argument, builder);
+  auto *exit = llvm::BasicBlock::Create(m_owner->context, "switch.exit", function);
+  auto *dispatch =
+      builder.CreateSwitch(index, exit, static_cast<unsigned>(cases.size()));
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    auto *block = llvm::BasicBlock::Create(m_owner->context, "switch.case",
+                                           function, exit);
+    dispatch->addCase(builder.getInt32(static_cast<std::uint32_t>(i)), block);
+    builder.SetInsertPoint(block);
+    builder.CreateCall(m_owner->resolve(cases[i]), {argument_value});
+    builder.CreateBr(exit);
+  }
+  builder.SetInsertPoint(exit);
+  builder.CreateRetVoid();
 }
 
 Module::Module() noexcept : m_internal(new detail::ModuleImpl) {}

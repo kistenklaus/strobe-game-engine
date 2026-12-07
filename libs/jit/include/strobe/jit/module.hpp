@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <fmt/ostream.h>
 #include <functional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -122,6 +123,23 @@ public:
 
   void call(FnCapture function, Pointer argument) noexcept;
   void call(Function function, Pointer argument) noexcept;
+
+  /**
+   * \brief Calls the function selected by an index and ends the current body.
+   * \code{.cpp}
+   * void switch_call(Pointer selector, std::span<const Function> cases,
+   *                  Pointer argument) noexcept;
+   * \endcode
+   *
+   * \param selector Address of the aligned, zero-based uint32_t index.
+   * \param cases Functions in index order. An out-of-range index returns
+   * without calling a function.
+   * \param argument Argument passed to the selected function.
+   * \attention 1. The functions must belong to this module.
+   * \attention 2. This must be the last operation emitted in the body.
+   */
+  void switch_call(Pointer selector, std::span<const Function> cases,
+                   Pointer argument) noexcept;
 
 private:
   friend class Module;

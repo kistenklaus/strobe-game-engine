@@ -29,8 +29,7 @@ public:
   NodeId addNode(Args &&...args) noexcept(
       std::is_nothrow_constructible_v<V, Args...>) {
     NodeId nid{m_nodes.size()};
-    m_nodes.emplace_back();
-    std::construct_at(&m_nodes[*nid], std::forward<Args>(args)...);
+    m_nodes.emplace_back(std::forward<Args>(args)...);
     return nid;
   }
 

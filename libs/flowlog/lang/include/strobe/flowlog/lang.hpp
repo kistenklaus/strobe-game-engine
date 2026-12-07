@@ -13,30 +13,31 @@
 
 namespace strobe::flowlog {
 
-inline void begin() {
-  intr::begin_ctx();
-  intr::task_fork();
-}
+inline void begin() { intr::begin_ctx(); }
 
 template <typename T> Object<T> external(std::string_view name) {
   intr::MemoryLocation *loc = intr::make_memory(sizeof(T), alignof(T), name);
-  loc->external = true;
+  intr::mark_external(loc);
 
   intr::Operation *op = intr::emit_noop();
-  op->tag = intr::OperationTag::LifetimeBegin;
   op->arguments.push_back(loc);
-  intr::modifies_memory(op, loc);
-  loc->begin = op;
+  intr::serializes_memory(op, loc);
 
   return Object<T>{loc};
 }
 
+namespace detail {
+
 template <typename Fn, typename... Args>
-  requires(std::is_invocable_v<
-               Fn, typename std::remove_cvref_t<Args>::runtime_type &...> &&
-           std::is_empty_v<Fn> &&
-           !std::same_as<call_operator_return_t<Fn>, void>)
-inline auto named_op(std::string_view name, Fn, Args &&...args)
+concept object_factory =
+    std::is_invocable_v<
+        Fn, typename std::remove_cvref_t<Args>::runtime_type &...> &&
+    std::is_empty_v<Fn> && !std::same_as<call_operator_return_t<Fn>, void>;
+
+template <typename Fn, typename... Args>
+  requires object_factory<Fn, Args...>
+inline auto record_object_op(std::string_view name, bool is_static,
+                             Args &&...args)
     -> Object<call_operator_return_t<Fn>> {
 
   intr::Operation *op = intr::emit_op(jit::capture([](void *arg) noexcept {
@@ -50,14 +51,12 @@ inline auto named_op(std::string_view name, Fn, Args &&...args)
         static_cast<call_operator_return_t<Fn> *>(argv[0]),
         std::apply(Fn{}, tuple));
   }));
-  op->tag = intr::OperationTag::LifetimeBegin;
   op->name = name;
 
   using return_type = call_operator_return_t<Fn>;
   intr::MemoryLocation *return_loc =
       intr::make_memory(sizeof(return_type), alignof(return_type),
                         fmt::format("_call_operator_return_t<{}>", op->name));
-  return_loc->begin = op;
 
   if constexpr (!std::is_trivially_destructible_v<return_type>) {
     return_loc->destructor = jit::capture([](void *arg) noexcept {
@@ -68,7 +67,7 @@ inline auto named_op(std::string_view name, Fn, Args &&...args)
   }
 
   op->arguments.push_back(return_loc);
-  intr::writes_memory(op, return_loc);
+  intr::constructs_memory(op, return_loc);
 
   [&]<typename... FnArgs>(Types<FnArgs...>) {
     (
@@ -85,7 +84,63 @@ inline auto named_op(std::string_view name, Fn, Args &&...args)
         }.template operator()<FnArgs, Args>(std::forward<Args>(args)),
         ...);
   }(call_operator_argument_types_t<Fn>{});
+  if (is_static) {
+    intr::mark_static(op);
+  }
   return Object<return_type>{return_loc};
+}
+
+} // namespace detail
+
+template <typename Fn, typename... Args>
+  requires detail::object_factory<Fn, Args...>
+inline auto named_op(std::string_view name, Fn, Args &&...args)
+    -> Object<call_operator_return_t<Fn>> {
+  return detail::record_object_op<Fn>(name, false, std::forward<Args>(args)...);
+}
+
+/**
+ * \brief Records a named factory for an object with static storage duration.
+ * \code{.cpp}
+ * template <typename Fn, typename... Args>
+ *   requires detail::object_factory<Fn, Args...>
+ * auto named_static_op(std::string_view name, Fn factory, Args &&...args)
+ *     -> Object<call_operator_return_t<Fn>>;
+ * \endcode
+ *
+ * \param name Name of the recorded operation.
+ * \param factory Stateless callable that constructs the object.
+ * \param args Symbolic inputs to the factory.
+ * \return The symbolic object, constructed once per materialized slot.
+ * \attention 1. A recording must be active.
+ */
+template <typename Fn, typename... Args>
+  requires detail::object_factory<Fn, Args...>
+inline auto named_static_op(std::string_view name, Fn, Args &&...args)
+    -> Object<call_operator_return_t<Fn>> {
+  return detail::record_object_op<Fn>(name, true, std::forward<Args>(args)...);
+}
+
+/**
+ * \brief Records a factory for an object with static storage duration.
+ * \code{.cpp}
+ * template <typename Fn, typename... Args>
+ *   requires detail::object_factory<Fn, Args...>
+ * auto static_op(Fn factory, Args &&...args)
+ *     -> Object<call_operator_return_t<Fn>>;
+ * \endcode
+ *
+ * \param factory Stateless callable that constructs the object.
+ * \param args Symbolic inputs to the factory.
+ * \return The symbolic object, constructed once per materialized slot.
+ * \attention 1. A recording must be active.
+ */
+template <typename Fn, typename... Args>
+  requires detail::object_factory<Fn, Args...>
+inline auto static_op(Fn, Args &&...args)
+    -> Object<call_operator_return_t<Fn>> {
+  return named_static_op(__PRETTY_FUNCTION__, Fn{},
+                         std::forward<Args>(args)...);
 }
 
 template <typename Fn, typename... Args>
@@ -139,6 +194,10 @@ template <typename Fn, typename... Args>
            std::same_as<call_operator_return_t<Fn>, void>)
 inline auto op(Fn, Args &&...args) -> void {
   named_op<Fn, Args...>(__PRETTY_FUNCTION__, Fn{}, std::forward<Args>(args)...);
+}
+
+template <typename T> void discard(Object<T> obj) noexcept {
+  intr::discard(obj._location());
 }
 
 inline void fork() noexcept { intr::task_fork(); }

@@ -8,7 +8,10 @@
 
 namespace strobe::flowlog::intr {
 
-class Operation;
+enum class Storage {
+  Automatic,
+  Static,
+};
 
 class MemoryLocation : public Entity {
 public:
@@ -22,10 +25,9 @@ public:
 
   std::string name;
   bool external = false;
+  Storage storage = Storage::Automatic;
 
   std::optional<jit::FnCapture> destructor = std::nullopt;
-  Operation* begin = nullptr;
-  Operation* end = nullptr;
 };
 
 }; // namespace strobe::flowlog::intr

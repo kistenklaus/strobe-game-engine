@@ -1,6 +1,5 @@
 
 #include "strobe/flowlog/abi.hpp"
-#include "strobe/flowlog/device/device.hpp"
 #include "strobe/flowlog/intr/intr.hpp"
 #include "strobe/flowlog/lang.hpp"
 #include "strobe/flowlog/object.hpp"
@@ -150,4 +149,6 @@ int main() {
           ITERATIONS);
 
   dylib.write("/tmp/flowlog.so");
+
+  loaded.get("shutdown")(nullptr);
 }

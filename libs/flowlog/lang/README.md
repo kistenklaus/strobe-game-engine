@@ -1,16 +1,27 @@
 # Flowlog Lang multishot API contract
 
 This specification defines external binding and synchronization through
-`bind`, `touch`, and `submit`. It also defines the proposed recording operation
-`static_op`. **MUST** identifies a requirement. **MAY** identifies an
-implementation choice.
+`bind`, `touch`, and `submit`. It also describes `discard` and the recording
+operations `static_op` and `named_static_op`. **MUST** identifies a requirement.
+**MAY** identifies an implementation choice.
+
+`end_ctx()` builds the entry and memory plans and passes them to code generation.
+The generated dylib runs init on load and exports `bind`, `touch`, `submit`, and
+`shutdown`. Call `shutdown(nullptr)` once after all work using the instance has
+completed, then unload the dylib.
 
 ## Execution model
 
-A **loaded instance** owns the state created by its load-time `init`. A
-**submission** instantiates the recorded frame graph once. Job handles acquired
-for a submission identify that execution of the jobs. The instance may have
-several submissions in flight, subject to its scheduling and storage plan.
+A **loaded instance** owns its resource storage and job handles. A
+**submission** schedules one execution of the recorded frame graph. Its job
+handles identify that execution. The instance may have several submissions in
+flight, subject to its scheduling and storage plan.
+
+Each call to `submit` queues the jobs in one planned entry and advances to the
+following entry. The next call after the final entry starts the repeating cycle
+again. Entries before the cycle can schedule one-time construction. Each
+scheduled job lists the handle slots it waits on and the slots where it
+publishes its new handle.
 
 The caller MUST serialize `bind`, `touch`, and `submit` calls on one loaded
 instance and use the same scheduler for all its job handles. Scheduled jobs
@@ -103,6 +114,8 @@ order every graph access to that external after its begin and before its end.
   submission's completion as its prerequisite. Consecutive submissions are
   ordered for that external even when both only read it.
 
+This handoff also applies when the recording contains `discard` on the external.
+
 Flowlog MAY place either marker in an existing job when that job provides the
 required ordering. If the external has several unordered final users, Flowlog
 MAY publish a join job that completes after all of them. Jobs using unrelated
@@ -145,78 +158,65 @@ alive until the last reader and graph job that use it have completed.
 ## `static_op`
 
 `static_op` records a factory for a Flowlog-owned object with a lifetime that
-spans submissions. It returns a symbolic `Object<T>`. A slot limit of `N`
-authorizes Flowlog to create up to `N` independent instances of `T`. The default
-limit is one.
-
-```cpp
-Object<T> v = flowlog::static_op(make_resource, 2);
-flowlog::op([](T& value) { update(value); }, v);
-```
+spans submissions. It returns a symbolic `Object<T>` with one stable slot by
+default. A discard at the submit boundary allows Flowlog to materialize multiple
+physical slots. Each slot contains an independently constructed C++ object.
+`named_static_op(name, factory, args...)` records the same operation with an
+explicit name.
 
 ### Recording preconditions
 
-1. `N` is positive and known when the recorded graph is compiled. The factory
-   and its inputs must be valid in load-time `init`.
-2. Each factory input has a value available in `init`. A compile-time value is
-   eligible when Flowlog can prove its value under the language's rules. An
-   `init`-constructed input must be ordered before its use. A value obtained
-   only by running a frame job or by a later host `bind` is unavailable at load
-   time.
-3. The factory is valid for any permitted number of invocations. Each invocation
-   constructs an owned instance in a distinct C++ object slot. Where overlapping
-   use relies on independent backing state, the factory must supply that
-   independence or the graph must model the shared state and its dependencies.
-4. With `N > 1`, the caller permits any of the materialized instances to be used
-   for a submission. Any frame-visible behavior must be valid under that
-   selection. A use that requires data from the immediately preceding submission
-   needs a single slot or an explicit reference to that previous version.
+1. The factory MUST be valid for each physical slot Flowlog chooses to
+   materialize. Where overlapping use relies on independent backing state, the
+   factory MUST supply that independence or the graph MUST model the shared
+   state and its dependencies.
+2. Factory inputs MUST be available when construction runs. A factory can read
+   an external or a value produced by a submit job. In that case the slot is
+   constructed during submission, with the required dependencies.
 
-### Load, submit, and shutdown guarantees
+### Construction, slot selection, and shutdown
 
-1. **Load.** Flowlog chooses an instance count `K` with `1 ≤ K ≤ N`. It MUST
-   invoke the factory once for each materialized slot during `init`. For a
-   one-slot declaration this is exactly one invocation per successfully
-   initialized loaded instance. `init` completes before frame jobs can use the
-   result. Slot replication is achieved by repeated factory construction.
-2. **Submit.** Flowlog MUST select a single slot for the symbolic result for each
-   submission. Every use of that result in that submission MUST resolve to the
-   same slot, including uses by jobs that execute after later submissions have
-   been queued. The selected C++ object is the one constructed in `init`, with
-   the contents left by earlier uses of that slot.
-3. **Reuse.** When two submissions use the same slot, Flowlog MUST order
-   conflicting accesses consistently with submission order. In particular, a
-   write in a later submission waits for the earlier readers and writers of that
-   slot. An earlier reader may continue while a later submission uses a different
-   slot with independent backing. A conservative implementation MAY wait for
+1. **Construction.** Flowlog MUST invoke the factory once per materialized slot
+   and order every use of that slot after construction. A pure factory with
+   invariant inputs MAY run during `init`. A lazy factory runs in the first
+   submission that selects the slot, using that submission's inputs. The object
+   remains live for subsequent uses of that slot.
+2. **Submit.** All uses of the symbolic object in a submission MUST reference
+   the same selected slot. If a loop-carried dependency on the object crosses
+   the boundary between two submissions, Flowlog MUST use the same slot for
+   both. A discard before the first repeating access or after the last repeating
+   access permits rotation. Slots can hold different values if a lazy factory
+   reads inputs that change between submissions.
+3. **Reuse.** When submissions use the same physical slot, Flowlog MUST order
+   conflicting accesses consistently with submission order. It MAY wait for
    all final users of the slot before beginning its next use.
 4. **Shutdown.** After the last host uses of the static instances, `shutdown`
    MUST destroy each constructed C++ object exactly once. Destruction order must
    respect modeled ownership dependencies. The instance's code and storage must
    remain available to work that still references them.
 
-Flowlog MAY choose fewer slots than the limit, use a fixed rotation or an
-available-slot policy, and group jobs that use the same slot. The selection and
-completion dependencies are part of the execution plan. The API guarantees
-consistency within a submission and gives Flowlog freedom over the selected slot
-and the degree of overlap.
-
 ### Examples
 
 ```cpp
-auto counter = flowlog::static_op([]() noexcept { return 0; }, 1);
+auto counter = flowlog::static_op([]() noexcept { return 0; });
 flowlog::op([](int& x) noexcept { ++x; }, counter);
-flowlog::op([](const int& x) { print(x); }, counter);
+flowlog::op([](const int& x) noexcept { print(x); }, counter);
 ```
 
-The counter starts at zero at load time. Successive submissions print `1`, `2`,
-`3`, and so on. The increment of a later submission waits for the preceding
-submission's read by `print` before writing the shared slot.
+Successive submissions print `1`, `2`, `3`, and so on. The repeating write
+keeps the counter in one slot. A later increment waits for the preceding
+submission's read by `print` before writing that slot.
+
+A read-only lazy static captures its first value in one slot by default. Add a
+discard at the end of the submit to allow rotation. If the input is `10`, `20`,
+`30` on successive submissions, a two-slot plan can observe `10`, `20`, `10`
+from the static. The third submission reuses the first slot's existing object.
 
 A size-dependent buffer can use `static_op` to construct an empty C++ handle
 per slot. A per-submit op uses the current extent and replaces the handle only
 when its backing buffer needs to change. The per-slot handle is a cache, so
-the frame can use any slot after that op prepares it.
+the frame can use any slot after that op prepares it. Record `discard(handle)`
+after the final use to allow rotation between submissions.
 
 ### Device use
 
@@ -229,11 +229,30 @@ well as the host uses. Separate C++ handle instances can still refer to shared
 device storage, so the allocation plan must account for the actual backing
 storage.
 
+## `discard`
+
+`discard(x)` marks a position in program order for the logical location `x`.
+A logical loop-carried dependency on `x` from operation `A` in submit `n` to
+operation `B` in submit `n + 1` is cut if a discard follows `A` in submit `n`
+or precedes `B` in submit `n + 1`.
+
+The marker affects cross-submit ordering. Same-submit access hazards still
+apply, and the marker itself has no memory access. All uses of `x` within a
+submission resolve to one slot. Construction and destruction follow the
+object's lifetime, and a slot retains the contents left by earlier uses.
+When consecutive submissions share a slot, Flowlog MUST still order conflicting
+accesses to that slot, including conflicts whose logical dependency was cut.
+
+For conflicting accesses recorded as `A(x); discard(x); B(x);`, `A` still
+precedes `B` within each submit. `B` still precedes the next submit's `A`
+because the source follows the discard in the current submit and the target
+precedes it in the next. A discard after `B` cuts that loop dependency and
+permits rotation. For an automatic location constructed each submit, Flowlog
+records an implicit discard after its lifetime ends.
+
 ## Scheduling guarantees
 
 Flowlog MUST preserve the dependency obligations above through job coalescing,
 operation reordering, slot assignment, and storage reuse. It MAY add
 conservative dependencies, use completion joins, and fold constants when the
-observable behavior of the declared phases is preserved. `static_op` sets the
-factory's phase explicitly. Ordinary per-submit operations can use its result
-without changing their own execution phase.
+observable behavior of the execution model is preserved.
