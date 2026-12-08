@@ -15,3 +15,4 @@ target_link_fmt(strobe-core-sync INTERFACE)
 add_library(strobe::core-sync ALIAS strobe-core-sync)
 
 add_subdirectory(test)
+add_subdirectory(bench)

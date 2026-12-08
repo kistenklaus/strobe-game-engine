@@ -5,8 +5,10 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
+#include <semaphore>
 
 namespace {
 
@@ -31,6 +33,74 @@ TEST(WorkerPool, ExecutesSubmittedJobs) {
   pool.join();
 
   EXPECT_EQ(executions.load(), 1);
+}
+
+TEST(WorkerPool, IdleWorkerRunsHostJobsWhileAnotherWorkerIsBlocked) {
+  using namespace std::chrono_literals;
+
+  strobe::sync::allocator allocator;
+  std::binary_semaphore blocker_started{0};
+  std::binary_semaphore release_blocker{0};
+  std::counting_semaphore<2> completed{0};
+
+  TestJob blocker{[&](void *) {
+    blocker_started.release();
+    release_blocker.acquire();
+  }};
+  TestJob first{[&](void *) { completed.release(); }};
+  TestJob second{[&](void *) { completed.release(); }};
+
+  strobe::sync::WorkerPool<TestJob> pool{&allocator, 2};
+  pool.submit(&allocator, &blocker);
+
+  const bool started = blocker_started.try_acquire_for(2s);
+  bool both_completed = false;
+  if (started) {
+    pool.submit(&allocator, &first);
+    pool.submit(&allocator, &second);
+    both_completed =
+        completed.try_acquire_for(1s) && completed.try_acquire_for(1s);
+  }
+
+  release_blocker.release();
+  pool.request_stop();
+  pool.join();
+
+  ASSERT_TRUE(started);
+  EXPECT_TRUE(both_completed)
+      << "Both jobs should finish before the blocked worker is released.";
+}
+
+TEST(WorkerPool, AcceptsHostJobsWhenTheInjectionQueueIsFull) {
+  using namespace std::chrono_literals;
+  using Pool = strobe::sync::WorkerPool<TestJob>;
+
+  strobe::sync::allocator allocator;
+  std::binary_semaphore blocker_started{0};
+  std::binary_semaphore release_blocker{0};
+  std::atomic<uint32_t> executions{0};
+  TestJob blocker{[&](void *) {
+    blocker_started.release();
+    EXPECT_TRUE(release_blocker.try_acquire_for(2s));
+  }};
+  TestJob job{
+      [&](void *) { executions.fetch_add(1, std::memory_order_relaxed); }};
+
+  Pool pool{&allocator, 1};
+  pool.submit(&allocator, &blocker);
+  const bool started = blocker_started.try_acquire_for(2s);
+  constexpr uint32_t jobs = Pool::DEQUE_CAPACITY + 1;
+  if (started) {
+    for (uint32_t i = 0; i < jobs; ++i) {
+      pool.submit(&allocator, &job);
+    }
+  }
+  release_blocker.release();
+  pool.request_stop();
+  pool.join();
+
+  ASSERT_TRUE(started);
+  EXPECT_EQ(executions.load(std::memory_order_relaxed), jobs);
 }
 
 TEST(JobScheduler, ExecutesJobsAfterTheirDependencies) {

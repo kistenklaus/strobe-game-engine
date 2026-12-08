@@ -213,6 +213,20 @@ public:
    */
   void on_load(Function function) noexcept;
 
+  /**
+   * \brief Registers a generated function to run when the dylib is unloaded.
+   * \code{.cpp}
+   * void on_unload(Function function) noexcept;
+   * \endcode
+   *
+   * \param function A generated function to invoke with a null argument.
+   * \attention 1. This operation may be called at most once for a module.
+   * \attention 2. The function must belong to this module.
+   * \attention 3. The caller must finish all work using the loaded instance
+   * before unloading it.
+   */
+  void on_unload(Function function) noexcept;
+
   Dylib compile() const;
 
 private:

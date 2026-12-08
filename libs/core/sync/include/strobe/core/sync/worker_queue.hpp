@@ -3,13 +3,11 @@
 #include "strobe/core/memory/allocator_traits.hpp"
 #include "strobe/core/memory/cache_line.hpp"
 #include "strobe/core/sync/allocator.hpp"
+#include "strobe/core/sync/injection_queue.hpp"
 #include <atomic>
-#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
-#include <new>
 #include <type_traits>
 namespace strobe::sync {
 
@@ -139,109 +137,6 @@ private: // <- private types
     alignas(memory::cache_line) std::atomic<item *> m_head = nullptr;
   };
 
-  struct SPMCDeque {
-    explicit SPMCDeque(allocator alloc, uint32_t capacity) noexcept {
-      assert(capacity > 0);
-      capacity = std::bit_ceil(capacity);
-      assert(capacity >= 2);
-      m_capacity = capacity;
-      m_mask = capacity - 1;
-      m_ringbuffer =
-          allocator_traits::template allocate<job *>(alloc, m_capacity);
-      assert(m_ringbuffer != nullptr);
-      static_assert(std::is_trivially_destructible_v<job *>);
-      for (uint32_t i = 0; i < m_capacity; ++i) {
-        std::construct_at(m_ringbuffer + i, nullptr);
-      }
-      m_top.store(0, std::memory_order_relaxed);
-      m_bottom.store(0, std::memory_order_relaxed);
-    }
-
-    SPMCDeque(const SPMCDeque &) = delete;
-    SPMCDeque &operator=(const SPMCDeque &) = delete;
-
-    SPMCDeque(SPMCDeque &&) = delete;
-    SPMCDeque &operator=(SPMCDeque &&) = delete;
-
-    // owner-only.
-    bool push(job *job) noexcept {
-      assert(job != nullptr);
-      const uint64_t bottom = m_bottom.load(std::memory_order_relaxed);
-      const uint64_t top = m_top.load(std::memory_order_acquire);
-      if (bottom - top >= m_capacity) {
-        return false;
-      }
-      m_ringbuffer[bottom & m_mask] = job;
-      m_bottom.store(bottom + 1, std::memory_order_release);
-      return true;
-    }
-
-    // owner-only.
-    job *pop() noexcept {
-      uint64_t bottom = m_bottom.load(std::memory_order_relaxed);
-      uint64_t top = m_top.load(std::memory_order_relaxed);
-      if (bottom <= top) {
-        return nullptr;
-      }
-      bottom -= 1;
-      m_bottom.store(bottom, std::memory_order_relaxed);
-      std::atomic_thread_fence(std::memory_order_seq_cst);
-      top = m_top.load(std::memory_order_relaxed);
-      const int64_t size =
-          static_cast<int64_t>(bottom) - static_cast<int64_t>(top);
-      if (size < 0) {
-        m_bottom.store(top, std::memory_order_relaxed);
-        return nullptr;
-      }
-      job *result = m_ringbuffer[bottom & m_mask];
-      if (size > 0) {
-        return result;
-      }
-      // Last item: owner races with thieves.
-      const uint64_t restoredBottom = bottom + 1;
-      if (!m_top.compare_exchange_strong(top, top + 1,
-                                         std::memory_order_seq_cst,
-                                         std::memory_order_relaxed)) {
-        m_bottom.store(restoredBottom, std::memory_order_relaxed);
-        return nullptr;
-      }
-      m_bottom.store(restoredBottom, std::memory_order_relaxed);
-      return result;
-    }
-
-    // thief-safe.
-    job *steal() noexcept {
-      uint64_t top = m_top.load(std::memory_order_acquire);
-      std::atomic_thread_fence(std::memory_order_seq_cst);
-      const uint64_t bottom = m_bottom.load(std::memory_order_acquire);
-      const int64_t size =
-          static_cast<int64_t>(bottom) - static_cast<int64_t>(top);
-
-      if (size <= 0) {
-        return nullptr;
-      }
-      job *job = m_ringbuffer[top & m_mask];
-      if (!m_top.compare_exchange_strong(top, top + 1,
-                                         std::memory_order_seq_cst,
-                                         std::memory_order_relaxed)) {
-        return nullptr;
-      }
-      return job;
-    }
-
-    uint32_t capacity() const noexcept { return m_capacity; }
-
-  private:
-    uint32_t m_capacity = 0;
-    uint32_t m_mask = 0;
-
-    alignas(memory::cache_line) std::atomic<uint64_t> m_top{0};
-
-    alignas(memory::cache_line) std::atomic<uint64_t> m_bottom{0};
-
-    job **m_ringbuffer = nullptr;
-  };
-
 public:
   WorkerQueue(allocator alloc, uint32_t dequeCapacity)
       : m_inbox(), m_pending(nullptr), m_deque(alloc, dequeCapacity) {}
@@ -304,20 +199,15 @@ public:
 private:
   MPSCInbox m_inbox;
   item *m_pending;
-  SPMCDeque m_deque;
+  injection_queue m_deque;
 
 public: // allocation info.
   static constexpr size_t static_allocation_size(uint32_t dequeCapacity) {
-    assert(dequeCapacity > 0);
-
-    const uint32_t capacity = std::bit_ceil(dequeCapacity);
-    assert(capacity >= 2);
-
-    return sizeof(job *) * capacity;
+    return injection_queue::static_allocation_size(dequeCapacity);
   }
 
   static constexpr size_t static_allocation_alignment() {
-    return alignof(job *);
+    return injection_queue::static_allocation_alignment();
   }
 
   static constexpr size_t dynamic_allocation_size() {

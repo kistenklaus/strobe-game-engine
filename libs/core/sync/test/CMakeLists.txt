@@ -1,4 +1,5 @@
 add_executable(strobe-core-sync-test EXCLUDE_FROM_ALL
+  injection_queue.cpp
   job_scheduler.cpp
   worker_pool.cpp
 )

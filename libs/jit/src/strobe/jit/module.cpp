@@ -219,6 +219,28 @@ void linkSharedObject(llvm::StringRef object_path,
   }
 }
 
+llvm::Function *createLifecycleWrapper(llvm::Module &module,
+                                       llvm::Function &callback,
+                                       llvm::StringRef name) {
+  auto *type = callback.getFunctionType();
+  if (type->getNumParams() != 1 || !type->getParamType(0)->isPointerTy() ||
+      !type->getReturnType()->isVoidTy()) {
+    fail("strobe-jit lifecycle function must have type void(void *)");
+  }
+
+  auto &context = module.getContext();
+  auto *wrapper_type = llvm::FunctionType::get(llvm::Type::getVoidTy(context),
+                                               /*isVarArg=*/false);
+  auto *wrapper = llvm::Function::Create(
+      wrapper_type, llvm::GlobalValue::InternalLinkage, name, module);
+  llvm::IRBuilder<> builder(
+      llvm::BasicBlock::Create(context, "entry", wrapper));
+  auto *pointer_type = llvm::cast<llvm::PointerType>(type->getParamType(0));
+  builder.CreateCall(&callback, {llvm::ConstantPointerNull::get(pointer_type)});
+  builder.CreateRetVoid();
+  return wrapper;
+}
+
 } // namespace
 
 class ModuleImpl {
@@ -309,6 +331,7 @@ public:
   std::uint64_t next_storage_id{};
   std::uint64_t next_constant_id{};
   bool has_on_load{};
+  bool has_on_unload{};
 
 private:
   struct ImportedModule {
@@ -627,31 +650,26 @@ void Module::on_load(Function function) noexcept {
     detail::fail("strobe-jit module already has an on-load function");
   }
 
-  llvm::Function *initializer = m_internal->resolve(function);
-  llvm::FunctionType *initializer_type = initializer->getFunctionType();
-  if (initializer_type->getNumParams() != 1 ||
-      !initializer_type->getParamType(0)->isPointerTy() ||
-      !initializer_type->getReturnType()->isVoidTy()) {
-    detail::fail("strobe-jit on-load function must have type void(void *)");
-  }
-
-  llvm::FunctionType *wrapper_type =
-      llvm::FunctionType::get(llvm::Type::getVoidTy(m_internal->context),
-                              /*isVarArg=*/false);
-  llvm::Function *wrapper = llvm::Function::Create(
-      wrapper_type, llvm::GlobalValue::InternalLinkage,
-      "__strobe_jit_on_load", *m_internal->module);
-  llvm::BasicBlock *block =
-      llvm::BasicBlock::Create(m_internal->context, "entry", wrapper);
-  llvm::IRBuilder<> builder(block);
-  llvm::PointerType *pointer_type =
-      llvm::PointerType::getUnqual(m_internal->context);
-  builder.CreateCall(
-      initializer,
-      {llvm::ConstantPointerNull::get(pointer_type)});
-  builder.CreateRetVoid();
+  auto *wrapper = detail::createLifecycleWrapper(*m_internal->module,
+                                                 *m_internal->resolve(function),
+                                                 "__strobe_jit_on_load");
   llvm::appendToGlobalCtors(*m_internal->module, wrapper, 65535);
   m_internal->has_on_load = true;
+}
+
+void Module::on_unload(Function function) noexcept {
+  if (m_internal == nullptr) {
+    detail::fail("strobe-jit cannot use a moved-from module");
+  }
+  if (m_internal->has_on_unload) {
+    detail::fail("strobe-jit module already has an on-unload function");
+  }
+
+  auto *wrapper = detail::createLifecycleWrapper(*m_internal->module,
+                                                 *m_internal->resolve(function),
+                                                 "__strobe_jit_on_unload");
+  llvm::appendToGlobalDtors(*m_internal->module, wrapper, 65535);
+  m_internal->has_on_unload = true;
 }
 
 Dylib Module::compile() const {

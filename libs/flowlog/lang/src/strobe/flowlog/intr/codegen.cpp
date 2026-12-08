@@ -218,7 +218,7 @@ jit::Function def_shutdown(jit::Module &module, const EntryModel &model,
                            const MemoryPlan &memory_plan, jit::Pointer storage,
                            const Buildins &buildins) {
   const auto shutdown = module.def(
-      "shutdown", jit::Linkage::External,
+      "shutdown", jit::Linkage::Internal,
       [&](jit::BodyBuilder &body, jit::Pointer) {
         for (invocation_id id : model.shutdown.invocations) {
           const Invocation &invocation = model.invocations[id];
