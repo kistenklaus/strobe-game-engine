@@ -1,4 +1,5 @@
 add_executable(strobe-flowlog-test EXCLUDE_FROM_ALL
+  host.cpp
   lang.cpp
   main.cpp
   meta.cpp

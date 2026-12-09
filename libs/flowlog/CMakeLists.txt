@@ -3,6 +3,9 @@ include_guard(GLOBAL)
 add_subdirectory(abi)
 
 add_library(strobe-flowlog EXCLUDE_FROM_ALL
+  src/strobe/flowlog/compiler/compile.cpp
+  src/strobe/flowlog/compiler/dependency_analysis.cpp
+  src/strobe/flowlog/frontend/frontend.cpp
   src/strobe/flowlog/intr/codegen.cpp
   src/strobe/flowlog/intr/entry_model.cpp
   src/strobe/flowlog/intr/intr.cpp

@@ -199,6 +199,7 @@ public:
     }
 
     const Entry *previous = entries.empty() ? nullptr : &entries.back();
+    const auto first_job_slot = static_cast<slot_id>(submits.size());
     entry.nodes.reserve(job_ids.size());
     for (size_t t = 0; t < job_ids.size(); ++t) {
       const NodeId task{t};
@@ -206,17 +207,19 @@ public:
       submits.emplace_back();
       submits[slot].job = job_ids[t];
       submits[slot].publish_slots.push_back(slot);
-      addConstructionDependencies(slot, jobs[job_ids[t]]);
+      addConstructionDependencies(slot, first_job_slot, jobs[job_ids[t]]);
       for (EdgeId edge : tasks.incoming(task)) {
         const auto &carried = tasks.get(edge);
         const auto source = *tasks.src(edge);
         if (carried.empty()) {
-          submits[slot].dependencies.push_back(entry.nodes[source]);
+          submits[slot].dependencies.emplace_back(
+              entry.nodes[source], DependencySource::CurrentSubmit);
           continue;
         }
 
         if (previous) {
-          submits[slot].dependencies.push_back(previous->nodes[source]);
+          submits[slot].dependencies.emplace_back(
+              previous->nodes[source], DependencySource::Stored);
         }
         for (const auto *location : carried) {
           retainResource(requireResource(location));
@@ -317,7 +320,8 @@ public:
 
       const NodeId source = tasks.src(edge);
       const NodeId target = tasks.dst(edge);
-      submits[next.nodes[*target]].dependencies.push_back(last.nodes[*source]);
+      submits[next.nodes[*target]].dependencies.emplace_back(
+          last.nodes[*source], DependencySource::Stored);
     }
 
     addCycleReuseDependencies(cycle_start);
@@ -422,7 +426,8 @@ private:
             i + 1 < entries.size() ? entries[i + 1] : entries[cycle_start];
         const slot_id predecessor = previous.nodes[task_of_op[*source]];
         const slot_id successor = next.nodes[task_of_op[*target]];
-        submits[successor].dependencies.push_back(predecessor);
+        submits[successor].dependencies.emplace_back(predecessor,
+                                                     DependencySource::Stored);
       }
     }
   }
@@ -446,7 +451,8 @@ private:
             continue;
           }
           if (!last_access[index]) {
-            submits[slot].dependencies.push_back(externals[index].handle_slot);
+            submits[slot].dependencies.emplace_back(
+                externals[index].handle_slot, DependencySource::Stored);
           }
           last_access[index] = slot;
         }
@@ -460,7 +466,8 @@ private:
     }
   }
 
-  void addConstructionDependencies(slot_id slot, const Job &body) {
+  void addConstructionDependencies(slot_id slot, slot_id first_job_slot,
+                                   const Job &body) {
     for (invocation_id id : body.invocations) {
       const Invocation &invocation = invocations[id];
       if (const auto resource = invocation.lazy_result) {
@@ -471,7 +478,10 @@ private:
     for (resource_id resource : body.accesses) {
       const auto constructor = m_resourceStates[resource].construction_job;
       if (constructor && *constructor != slot) {
-        submits[slot].dependencies.push_back(*constructor);
+        const auto source = *constructor < first_job_slot
+                                ? DependencySource::Stored
+                                : DependencySource::CurrentSubmit;
+        submits[slot].dependencies.emplace_back(*constructor, source);
       }
     }
   }
@@ -485,7 +495,8 @@ private:
               const auto *resource = std::get_if<resource_id>(&argument);
               return resource && std::ranges::binary_search(accesses, *resource);
             })) {
-          submits[slot].dependencies.push_back(source);
+          submits[slot].dependencies.emplace_back(source,
+                                                  DependencySource::Stored);
         }
       }
     }
@@ -502,7 +513,8 @@ private:
     for (slot_id slot : previous.nodes) {
       if (std::ranges::binary_search(jobBody(slot).accesses, resource)) {
         for (slot_id target : targets) {
-          submits[target].dependencies.push_back(slot);
+          submits[target].dependencies.emplace_back(slot,
+                                                    DependencySource::Stored);
         }
       }
     }

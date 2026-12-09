@@ -7,6 +7,7 @@
 #include "strobe/flowlog/intr/task_model.hpp"
 #include <limits>
 #include <optional>
+#include <utility>
 #include <variant>
 
 namespace strobe::flowlog::compiler {
@@ -38,10 +39,15 @@ struct Job {
   Vector<resource_id> accesses;
 };
 
+enum class DependencySource {
+  CurrentSubmit,
+  Stored, // An earlier job handle or an external's touch handle.
+};
+
 struct Submit {
   std::optional<job_id> job; // Empty for external handle slots.
   SmallVector<slot_id, 1> publish_slots{};
-  SmallVector<slot_id> dependencies;
+  SmallVector<std::pair<slot_id, DependencySource>> dependencies;
 };
 
 struct External {

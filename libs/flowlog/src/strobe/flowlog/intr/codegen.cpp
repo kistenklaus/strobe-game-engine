@@ -2,6 +2,8 @@
 #include "strobe/core/containers/small_vector.hpp"
 #include "strobe/core/containers/span.hpp"
 #include "strobe/flowlog/abi.hpp"
+#include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -28,7 +30,7 @@ struct TryTouchCall {
 
 struct AcquireCall {
   const SubmitInfo *runtime;
-  JobHandle result;
+  JobHandle *result;
 };
 
 struct AddDependencyCall {
@@ -77,8 +79,8 @@ Buildins capture_buildins() {
         }
       }),
       .acquire = jit::capture([](void *argument) noexcept {
-        auto &call = *static_cast<AcquireCall *>(argument);
-        call.result = call.runtime->acquire(call.runtime->scheduler);
+        const auto &call = *static_cast<AcquireCall *>(argument);
+        *call.result = call.runtime->acquire(call.runtime->scheduler);
       }),
       .add_dependency = jit::capture([](void *argument) noexcept {
         const auto &call = *static_cast<AddDependencyCall *>(argument);
@@ -214,7 +216,7 @@ void def_init(jit::Module &module, const EntryModel &model,
   module.on_load(init);
 }
 
-jit::Function def_shutdown(jit::Module &module, const EntryModel &model,
+void def_shutdown(jit::Module &module, const EntryModel &model,
                            const MemoryPlan &memory_plan, jit::Pointer storage,
                            const Buildins &buildins) {
   const auto shutdown = module.def(
@@ -250,8 +252,7 @@ jit::Function def_shutdown(jit::Module &module, const EntryModel &model,
           body.call(buildins.destroy_if_constructed, call);
         }
       });
-  // TODO: Register shutdown with on_unload once strobe-jit supports it.
-  return shutdown;
+  module.on_unload(shutdown);
 }
 
 Vector<jit::Function> def_entries(jit::Module &module, const EntryModel &model,
@@ -260,7 +261,7 @@ Vector<jit::Function> def_entries(jit::Module &module, const EntryModel &model,
                                   jit::Pointer storage,
                                   const Buildins &buildins) {
   const auto job_handles = storage + memory_plan.jid_offset;
-  const auto handle = [&](slot_id slot) {
+  const auto stored_handle = [&](slot_id slot) {
     return job_handles + slot * sizeof(JobHandle);
   };
 
@@ -275,28 +276,45 @@ Vector<jit::Function> def_entries(jit::Module &module, const EntryModel &model,
     entries[index] = module.def(
         fmt::format("entry_{}", entry.index), jit::Linkage::Internal,
         [&](jit::BodyBuilder &body, jit::Pointer runtime) {
+          const auto current_handles = body.alloca(
+              entry.nodes.size() * sizeof(JobHandle), alignof(JobHandle));
+          const auto current_handle = [&](std::size_t index) {
+            return current_handles + index * sizeof(JobHandle);
+          };
           const auto acquire =
               body.alloca(sizeof(AcquireCall), alignof(AcquireCall));
           const auto dependency = body.alloca(sizeof(AddDependencyCall),
                                               alignof(AddDependencyCall));
           const auto submit =
               body.alloca(sizeof(SubmitCall), alignof(SubmitCall));
-          const auto current_job = acquire + offsetof(AcquireCall, result);
           body.store(acquire + offsetof(AcquireCall, runtime), runtime);
           body.store(dependency + offsetof(AddDependencyCall, runtime),
                      runtime);
-          body.store(dependency + offsetof(AddDependencyCall, job),
-                     current_job);
           body.store(submit + offsetof(SubmitCall, runtime), runtime);
-          body.store(submit + offsetof(SubmitCall, job), current_job);
 
-          for (slot_id slot : entry.nodes) {
+          for (std::size_t i = 0; i < entry.nodes.size(); ++i) {
+            const slot_id slot = entry.nodes[i];
             const auto &submission = model.submits[slot];
             const auto &job = jobs[*submission.job];
+            const auto current_job = current_handle(i);
+            body.store(acquire + offsetof(AcquireCall, result), current_job);
+            body.store(dependency + offsetof(AddDependencyCall, job),
+                       current_job);
+            body.store(submit + offsetof(SubmitCall, job), current_job);
             body.call(buildins.acquire, acquire);
-            for (slot_id prerequisite : submission.dependencies) {
+            for (const auto &[prerequisite, source] : submission.dependencies) {
+              auto handle = stored_handle(prerequisite);
+              if (source == DependencySource::CurrentSubmit) {
+                // Job slots increase in submission order.
+                const auto first = entry.nodes.begin();
+                const auto end = first + i;
+                const auto predecessor =
+                    std::lower_bound(first, end, prerequisite);
+                assert(predecessor != end && *predecessor == prerequisite);
+                handle = current_handle(predecessor - first);
+              }
               body.store(dependency + offsetof(AddDependencyCall, dependency),
-                         handle(prerequisite));
+                         handle);
               body.call(buildins.add_dependency, dependency);
             }
 
@@ -311,12 +329,17 @@ Vector<jit::Function> def_entries(jit::Module &module, const EntryModel &model,
                          job.initialized_entry);
             }
             body.call(buildins.submit, submit);
-            for (slot_id publish : submission.publish_slots) {
-              body.copy<JobHandle>(handle(publish), current_job);
-            }
             // Shutdown drains the scheduler before reading these flags.
             for (size_t offset : job.guards) {
               body.store(storage + offset, std::uint8_t{1});
+            }
+          }
+
+          // Keep the earlier handles available while queuing the whole entry.
+          for (std::size_t i = 0; i < entry.nodes.size(); ++i) {
+            const auto &submission = model.submits[entry.nodes[i]];
+            for (slot_id publish : submission.publish_slots) {
+              body.copy<JobHandle>(stored_handle(publish), current_handle(i));
             }
           }
           body.store(current_entry, next_entry);
