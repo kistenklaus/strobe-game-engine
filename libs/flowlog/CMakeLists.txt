@@ -3,15 +3,17 @@ include_guard(GLOBAL)
 add_subdirectory(abi)
 
 add_library(strobe-flowlog EXCLUDE_FROM_ALL
+  src/strobe/flowlog/compiler/codegen.cpp
   src/strobe/flowlog/compiler/compile.cpp
   src/strobe/flowlog/compiler/dependency_analysis.cpp
+  src/strobe/flowlog/compiler/memory_plan.cpp
   src/strobe/flowlog/frontend/frontend.cpp
-  src/strobe/flowlog/intr/codegen.cpp
-  src/strobe/flowlog/intr/entry_model.cpp
-  src/strobe/flowlog/intr/intr.cpp
-  src/strobe/flowlog/intr/memory_plan.cpp
-  src/strobe/flowlog/intr/op_model.cpp
-  src/strobe/flowlog/intr/task_model.cpp
+  src/strobe/flowlog/repr/codegen.cpp
+  src/strobe/flowlog/repr/entry_model.cpp
+  src/strobe/flowlog/repr/flowlog.cpp
+  src/strobe/flowlog/repr/memory_plan.cpp
+  src/strobe/flowlog/repr/op_model.cpp
+  src/strobe/flowlog/repr/task_model.cpp
 )
 
 target_include_directories(strobe-flowlog
@@ -38,3 +40,4 @@ add_subdirectory(lang)
 # add_subdirectory(sandbox/stuff/sandbox)
 add_subdirectory(sandbox)
 add_subdirectory(test)
+add_subdirectory(bench)

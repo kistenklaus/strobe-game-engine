@@ -1,7 +1,7 @@
-#include "strobe/flowlog/intr/op_model.hpp"
+#include "strobe/flowlog/repr/op_model.hpp"
 #include "strobe/core/graph/algorithms/topological_sort.hpp"
 #include "strobe/core/graph/graph_builder.hpp"
-#include "strobe/flowlog/intr/logical_model.hpp"
+#include "strobe/flowlog/repr/logical_model.hpp"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -9,7 +9,7 @@
 #include <tuple>
 #include <utility>
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 namespace {
 
@@ -212,4 +212,4 @@ OpModel build_op_model(intr::LogicalModel *logic) {
   };
 }
 
-} // namespace strobe::flowlog::compiler
+} // namespace strobe::flowlog::repr::compiler

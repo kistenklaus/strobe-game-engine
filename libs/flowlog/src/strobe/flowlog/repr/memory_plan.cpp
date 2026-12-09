@@ -1,10 +1,10 @@
-#include "strobe/flowlog/intr/memory_plan.hpp"
+#include "strobe/flowlog/repr/memory_plan.hpp"
 #include "strobe/core/memory/align.hpp"
 #include "strobe/flowlog/abi.hpp"
 #include <algorithm>
 #include <cstdint>
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 MemoryPlan plan_memory(const EntryModel &model) {
   MemoryPlan plan;
@@ -34,4 +34,4 @@ MemoryPlan plan_memory(const EntryModel &model) {
   return plan;
 }
 
-} // namespace strobe::flowlog::compiler
+} // namespace strobe::flowlog::repr::compiler

@@ -1,4 +1,4 @@
-#include "strobe/flowlog/intr/entry_model.hpp"
+#include "strobe/flowlog/repr/entry_model.hpp"
 #include "strobe/core/containers/small_vector.hpp"
 #include <algorithm>
 #include <functional>
@@ -8,7 +8,7 @@
 #include <utility>
 #include <variant>
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 struct ResourceState {
   entry_id last_access;
@@ -583,4 +583,4 @@ EntryModel build_entry_model(TaskModel &model, uint32_t pipeline_depth) {
     }
   }
 }
-} // namespace strobe::flowlog::compiler
+} // namespace strobe::flowlog::repr::compiler

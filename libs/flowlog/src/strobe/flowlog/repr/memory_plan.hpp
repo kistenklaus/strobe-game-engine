@@ -1,10 +1,10 @@
 #pragma once
 
 #include "strobe/core/containers/vector.hpp"
-#include "strobe/flowlog/intr/entry_model.hpp"
+#include "strobe/flowlog/repr/entry_model.hpp"
 #include <optional>
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 struct MemoryPlan {
   Vector<size_t> resource_offsets; // Indexed by resource ID.
@@ -18,4 +18,4 @@ struct MemoryPlan {
 
 MemoryPlan plan_memory(const EntryModel &model);
 
-} // namespace strobe::flowlog::compiler
+} // namespace strobe::flowlog::repr::compiler

@@ -22,6 +22,7 @@ public:
   std::uint32_t align() const noexcept { return m_align; }
 
   std::string_view symbol() const noexcept { return m_symbol; }
+  void symbol(std::string_view name) noexcept { m_symbol = name; }
   // void dname(std::string_view name) { m_debugName = name; }
 
   frontend::Storage storage() const noexcept { return m_storage; }

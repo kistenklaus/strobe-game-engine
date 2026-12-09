@@ -8,4 +8,4 @@ enum class Storage {
   External,
 };
 
-} // namespace strobe::flowlog::ast
+} // namespace strobe::flowlog::frontend

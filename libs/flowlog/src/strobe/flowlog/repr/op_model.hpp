@@ -2,12 +2,12 @@
 
 #include "strobe/core/containers/vector.hpp"
 #include "strobe/core/graph/graph.hpp"
-#include "strobe/flowlog/intr/block.hpp"
-#include "strobe/flowlog/intr/logical_model.hpp"
-#include "strobe/flowlog/intr/memory_location.hpp"
-#include "strobe/flowlog/intr/operation.hpp"
+#include "strobe/flowlog/repr/intr/block.hpp"
+#include "strobe/flowlog/repr/logical_model.hpp"
+#include "strobe/flowlog/repr/intr/memory_location.hpp"
+#include "strobe/flowlog/repr/intr/operation.hpp"
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 struct OpNode {
   intr::Operation *operation;
@@ -37,4 +37,4 @@ struct OpModel {
 
 OpModel build_op_model(intr::LogicalModel *logic);
 
-} // namespace strobe::flowlog::compiler
+} // namespace strobe::flowlog::repr::compiler

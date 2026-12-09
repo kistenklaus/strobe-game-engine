@@ -8,7 +8,7 @@ namespace strobe::flowlog {
 template <typename T> class vector {
 public:
   vector(Object<Vector<T>> obj) noexcept
-      : m_object(obj), m_temporal(obj.storage() == intr::Storage::Static) {}
+      : m_object(obj), m_temporal(obj.storage() != Storage::Auto) {}
 
   vector()
       : m_object(

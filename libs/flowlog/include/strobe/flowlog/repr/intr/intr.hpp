@@ -1,11 +1,11 @@
 #pragma once
 
-#include "strobe/flowlog/intr/operation.hpp"
+#include "strobe/flowlog/repr/intr/operation.hpp"
 #include "strobe/jit/dylib.hpp"
 #include "strobe/jit/jit.hpp"
 #include <cstdint>
 
-namespace strobe::flowlog::intr {
+namespace strobe::flowlog::repr::intr {
 
 void begin_ctx();
 
@@ -28,4 +28,4 @@ void task_fork(bool weak = false) noexcept;
 
 jit::Dylib end_ctx(std::uint32_t pipeline_depth);
 
-} // namespace strobe::flowlog::intr
+} // namespace strobe::flowlog::repr::intr

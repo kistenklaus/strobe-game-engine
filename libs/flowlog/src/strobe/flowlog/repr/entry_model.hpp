@@ -2,15 +2,15 @@
 
 #include "strobe/core/containers/small_vector.hpp"
 #include "strobe/core/containers/vector.hpp"
-#include "strobe/flowlog/intr/memory_location.hpp"
-#include "strobe/flowlog/intr/operation.hpp"
-#include "strobe/flowlog/intr/task_model.hpp"
+#include "strobe/flowlog/repr/intr/memory_location.hpp"
+#include "strobe/flowlog/repr/intr/operation.hpp"
+#include "strobe/flowlog/repr/task_model.hpp"
 #include <limits>
 #include <optional>
 #include <utility>
 #include <variant>
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 using resource_id = uint32_t;
 using invocation_id = uint32_t;
@@ -77,4 +77,4 @@ struct EntryModel {
 
 EntryModel build_entry_model(TaskModel &model, uint32_t pipeline_depth);
 
-} // namespace strobe::flowlog::compiler
+} // namespace strobe::flowlog::repr::compiler

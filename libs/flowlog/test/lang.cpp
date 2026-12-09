@@ -102,7 +102,7 @@ TEST(FlowlogLang, ReinitializesAutomaticCounterOnEachSubmit) {
 TEST(FlowlogLang, PreservesStaticCounterAcrossSubmits) {
   flowlog::begin();
   auto x = flowlog::static_op([]() noexcept { return 0; });
-  EXPECT_EQ(x.storage(), flowlog::intr::Storage::Static);
+  EXPECT_EQ(x.storage(), flowlog::Storage::Static);
   record_increment_and_output(x);
 
   expect_outputs(flowlog::end(), {1, 2, 3, 4, 5, 6});

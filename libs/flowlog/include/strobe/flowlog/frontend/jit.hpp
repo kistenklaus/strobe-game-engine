@@ -77,7 +77,7 @@ template <typename Param> decltype(auto) unpack_argument(void *arg) noexcept {
 template <typename Fn, typename... Params, std::size_t... Indices>
 instruction emit(const Fn &fn, Types<Params...>,
                  std::index_sequence<Indices...>,
-                 span<const location> arguments) noexcept {
+                 span<const location> arguments, std::string_view dname) noexcept {
   static_assert(
       std::is_void_v<call_operator_return_t<Fn>>,
       "Flowlog operations construct results through pointer parameters");
@@ -115,7 +115,7 @@ instruction emit(const Fn &fn, Types<Params...>,
     }(argv);
     closure(unpack_argument<Params>(argv[Indices + offset])...);
   });
-  return frontend::emit(capture, references).first;
+  return frontend::emit(capture, references, dname).first;
 }
 
 } // namespace detail
@@ -123,13 +123,14 @@ instruction emit(const Fn &fn, Types<Params...>,
 template <typename Fn>
   requires has_unique_call_operator<Fn> && std::is_trivially_copyable_v<Fn> &&
            std::is_trivially_destructible_v<Fn> && (!std::is_volatile_v<Fn>)
-instruction emit(const Fn &fn, span<const location> arguments) noexcept {
+instruction emit(const Fn &fn, span<const location> arguments,
+                 std::string_view dname = {}) noexcept {
   // Pointer parameters take storage for construction. References take live
   // objects.
   using Params = call_operator_argument_types_t<Fn>;
   return detail::emit(fn, Params{},
                       std::make_index_sequence<types_size_v<Params>>{},
-                      arguments);
+                      arguments, dname);
 }
 
 } // namespace strobe::flowlog::frontend

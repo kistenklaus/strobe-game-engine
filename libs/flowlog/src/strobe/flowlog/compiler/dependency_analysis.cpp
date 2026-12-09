@@ -2,7 +2,6 @@
 #include "strobe/core/containers/hash_map.hpp"
 #include "strobe/core/containers/vector.hpp"
 #include "strobe/core/graph/graph_builder.hpp"
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -28,7 +27,9 @@ struct Flow {
 struct Effect {
   Flow first;
   Flow repeat;
-  bool discards = false; // Every path through the repeating operation discards.
+  bool accesses = false; // A repeating access other than a discard.
+  bool discards_at_start = false;
+  bool discards_at_end = false;
 };
 
 using Effects = HashMap<std::uint32_t, Effect>;
@@ -53,12 +54,17 @@ Flow alternative(Flow a, Flow b) {
           a.passes_input || b.passes_input};
 }
 
+Effect sequence(Effect a, Effect b) {
+  return {sequence(a.first, b.first), sequence(a.repeat, b.repeat),
+          a.accesses || b.accesses,
+          a.discards_at_start || (!a.accesses && b.discards_at_start),
+          b.discards_at_end || (!b.accesses && a.discards_at_end)};
+}
+
 void append(Effects &before, const Effects &after) {
   for (const auto &[index, effect] : after) {
     auto &previous = before[index];
-    previous = {sequence(previous.first, effect.first),
-                sequence(previous.repeat, effect.repeat),
-                previous.discards || effect.discards};
+    previous = sequence(previous, effect);
   }
 }
 
@@ -89,16 +95,19 @@ Effects summarize_instruction(const ast::Instruction &operation) {
     const auto first = from_access(access);
     // Explicit static constructors supply the initial value and run once per
     // resource. A later submit can see the value left by a repeating writer.
-    result.insert(
-        index, Effect{first, constructs_static ? Flow{} : first,
-                      !constructs_static && (access & Access::Discards) != 0u});
+    const bool discards = !constructs_static && (access & Access::Discards) != 0u;
+    result.insert(index,
+                  Effect{first, constructs_static ? Flow{} : first,
+                         !constructs_static && !discards, discards, discards});
   }
   return result;
 }
 
 Effect alternative(Effect a, Effect b) {
   return {alternative(a.first, b.first), alternative(a.repeat, b.repeat),
-          a.discards && b.discards};
+          a.accesses || b.accesses,
+          a.discards_at_start && b.discards_at_start,
+          a.discards_at_end && b.discards_at_end};
 }
 
 Effects summarize(const OIR::Operation &op) {
@@ -133,7 +142,7 @@ Effects summarize(const OIR::Operation &op) {
 
   Effects result;
   const auto read = from_access(Access::Read);
-  result.insert(condition->index(), Effect{read, read, false});
+  result.insert(condition->index(), Effect{read, read, true});
   append(result, body);
   return result;
 }
@@ -254,10 +263,12 @@ DIR analyze_dependencies(OIR oir) {
   for (std::size_t index = 0; index < accesses.size(); ++index) {
     const auto &loc = *oir.locations[index].location;
     add_same_submit_edges(graph, loc, accesses[index]);
-    const bool discarded =
-        loc.storage() == Storage::Static &&
-        std::ranges::any_of(accesses[index],
-                            [](const Use &use) { return use.effect.discards; });
+    Effect frame;
+    for (const auto &use : accesses[index]) {
+      frame = sequence(frame, use.effect);
+    }
+    const bool discarded = loc.storage() == Storage::Static &&
+                           (frame.discards_at_start || frame.discards_at_end);
     discarded_at_boundary[index] = discarded;
     if (!discarded) {
       add_inter_submit_edges(inter_submit, loc, accesses[index]);

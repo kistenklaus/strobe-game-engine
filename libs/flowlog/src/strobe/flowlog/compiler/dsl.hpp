@@ -23,6 +23,7 @@ enum class TokenKind {
   When,
   Otherwise,
   Loop,
+  Fork,
 };
 
 class Token {
@@ -39,6 +40,7 @@ public:
   static Token loop(ast::Location *condition) noexcept {
     return Token(Loop{condition});
   }
+  static Token fork() noexcept { return Token(Fork{}); }
 
   TokenKind kind() const noexcept {
     return static_cast<TokenKind>(m_repr.index());
@@ -67,10 +69,11 @@ private:
   struct Loop {
     ast::Location *condition;
   };
+  struct Fork {};
 
   // The alternatives follow the order of TokenKind.
   using Repr =
-      std::variant<ast::Instruction *, Begin, End, When, Otherwise, Loop>;
+      std::variant<ast::Instruction *, Begin, End, When, Otherwise, Loop, Fork>;
 
   explicit Token(Repr repr) noexcept : m_repr(repr) {}
 

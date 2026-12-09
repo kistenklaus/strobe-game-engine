@@ -30,6 +30,9 @@ type decl_type(uint32_t size, uint32_t align, const std::type_info &info,
 
 location decl_location(type type, Storage storage,
                        std::string_view symbol = {}) noexcept;
+Storage storage_of(location loc) noexcept;
+std::string_view symbol_of(location loc) noexcept;
+void set_symbol(location loc, std::string_view symbol) noexcept;
 
 reference prvalue_ref(literal literal) noexcept;
 reference lvalue_ref(location loc) noexcept;
@@ -39,17 +42,19 @@ reference rvalue_ref(location loc) noexcept; // constructor
 
 // order of calls to those functions matter
 std::pair<instruction, location> emit(jit::FnCapture fn,
-                                      span<const reference> arguments) noexcept;
+                                      span<const reference> arguments,
+                                      std::string_view dname = {}) noexcept;
 void discard(location loc) noexcept;
 
 void begin() noexcept;
 void end();
+void fork() noexcept;
 
 void when(location condition);
 void otherwise();
 
 void loop(location condition);
 
-jit::Dylib end_frame(); // old flowlog::end
+jit::Dylib end_frame(std::uint32_t pipeline_depth = 2);
 
 } // namespace strobe::flowlog::frontend

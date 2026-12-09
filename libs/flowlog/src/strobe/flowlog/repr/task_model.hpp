@@ -1,9 +1,9 @@
 #pragma once
 
 #include "strobe/core/graph/graph.hpp"
-#include "strobe/flowlog/intr/op_model.hpp"
+#include "strobe/flowlog/repr/op_model.hpp"
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 struct Task {
   // Node IDs are in topological order within the corresponding phase graph.

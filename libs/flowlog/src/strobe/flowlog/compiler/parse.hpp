@@ -67,6 +67,8 @@ private:
       consume_end(opener);
       return m_arena.make_node(m_arena.make_loop(token.condition(), body));
     }
+    case TokenKind::Fork:
+      return m_arena.make_node(m_arena.make_block(Vector<ast::Node *>{}));
     case TokenKind::End:
     case TokenKind::Otherwise:
       break;

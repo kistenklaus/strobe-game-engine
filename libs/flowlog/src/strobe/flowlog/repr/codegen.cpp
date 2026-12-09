@@ -1,4 +1,4 @@
-#include "strobe/flowlog/intr/codegen.hpp"
+#include "strobe/flowlog/repr/codegen.hpp"
 #include "strobe/core/containers/small_vector.hpp"
 #include "strobe/core/containers/span.hpp"
 #include "strobe/flowlog/abi.hpp"
@@ -10,7 +10,7 @@
 #include <fmt/format.h>
 #include <utility>
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 namespace {
 
@@ -389,4 +389,4 @@ jit::Module codegen(const EntryModel &model, const MemoryPlan &memory_plan) {
   return module;
 }
 
-} // namespace strobe::flowlog::compiler
+} // namespace strobe::flowlog::repr::compiler

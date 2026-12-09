@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 
-namespace strobe::flowlog::intr {
+namespace strobe::flowlog::repr::intr {
 
 enum class Storage {
   Automatic,
@@ -30,4 +30,4 @@ public:
   std::optional<jit::FnCapture> destructor = std::nullopt;
 };
 
-}; // namespace strobe::flowlog::intr
+}; // namespace strobe::flowlog::repr::intr

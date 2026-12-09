@@ -1,47 +1,55 @@
 #pragma once
 
-#include "strobe/flowlog/intr/intr.hpp"
-#include "strobe/flowlog/intr/memory_location.hpp"
-#include "strobe/jit/jit.hpp"
+#include "strobe/flowlog/frontend/jit.hpp"
+#include <array>
+#include <cstring>
+#include <string_view>
 #include <type_traits>
 
 namespace strobe::flowlog {
 
+using Storage = frontend::Storage;
+
 template <typename T> class Object {
 public:
   using runtime_type = T;
-  explicit Object(intr::MemoryLocation *loc) noexcept : m_location(loc) {}
 
-  Object(T const_value, std::string_view name = {})
+  static Object _from_location(frontend::location loc) noexcept {
+    return Object(loc, Handle{});
+  }
+
+  Object(T value, std::string_view name = {})
     requires(std::is_trivially_copyable_v<T> &&
              std::is_trivially_destructible_v<T>)
-      : m_location(intr::make_memory(sizeof(T), alignof(T), name)) {
-    intr::Operation *op = intr::emit_op(jit::capture([](void *arg) noexcept {
-      void **argv = static_cast<void **>(arg);
-      void *loc = argv[0];
-      void *bytes = argv[1];
-      std::memcpy(loc, bytes, sizeof(T));
-    }));
-    op->name = fmt::format("construct-{}", name);
-    Vector<std::byte> init{sizeof(const_value)};
-    std::memcpy(init.data(), &const_value, sizeof(const_value));
-    op->arguments.push_back(m_location);
-    op->arguments.push_back(init);
-    intr::constructs_memory(op, m_location);
+      : m_location(frontend::decl_location(frontend::decl_type<T>(),
+                                           Storage::Auto, name)) {
+    const auto copy = jit::capture([](void *argument) noexcept {
+      auto **argv = static_cast<void **>(argument);
+      std::memcpy(argv[0], argv[1], sizeof(T));
+    });
+    const auto bytes = as_bytes(span<const T>{std::addressof(value), 1});
+    const std::array args{frontend::rvalue_ref(m_location),
+                          frontend::prvalue_ref(frontend::decl_literal(bytes))};
+    frontend::emit(copy, args, name);
   }
 
-  intr::MemoryLocation *_location() const noexcept { return m_location; };
+  frontend::location _location() const noexcept { return m_location; }
 
-  void _name(std::string_view name) noexcept { m_location->name = name; }
-
-  std::string_view _name() const noexcept { return m_location->name; }
-
-  intr::Storage storage() const noexcept {
-    return m_location->storage;
+  void _name(std::string_view name) noexcept {
+    frontend::set_symbol(m_location, name);
   }
+
+  std::string_view _name() const noexcept {
+    return frontend::symbol_of(m_location);
+  }
+
+  Storage storage() const noexcept { return frontend::storage_of(m_location); }
 
 private:
-  intr::MemoryLocation *m_location;
+  struct Handle {};
+  Object(frontend::location loc, Handle) noexcept : m_location(loc) {}
+
+  frontend::location m_location;
 };
 
 } // namespace strobe::flowlog

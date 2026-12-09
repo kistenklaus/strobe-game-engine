@@ -1,7 +1,6 @@
 
 #include "strobe/flowlog/abi.hpp"
 #include "strobe/flowlog/flowlog.hpp"
-#include "strobe/flowlog/intr/intr.hpp"
 #include "strobe/flowlog/lang/boolean.hpp"
 #include "strobe/flowlog/lang/inttypes.hpp"
 #include "strobe/flowlog/lang/vector.hpp"

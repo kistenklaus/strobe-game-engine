@@ -3,7 +3,7 @@
 #include "strobe/flowlog/meta/entity.hpp"
 #include <cstddef>
 
-namespace strobe::flowlog::intr {
+namespace strobe::flowlog::repr::intr {
 
 class Block : public meta::Entity {
 public:
@@ -14,4 +14,4 @@ public:
   bool weak = false;
 };
 
-} // namespace strobe::flowlog::intr
+} // namespace strobe::flowlog::repr::intr

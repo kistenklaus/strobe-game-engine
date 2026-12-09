@@ -1,14 +1,14 @@
 #pragma once
 
 #include "strobe/core/containers/vector.hpp"
-#include "strobe/flowlog/intr/block.hpp"
-#include "strobe/flowlog/intr/memory_location.hpp"
-#include "strobe/flowlog/intr/operation.hpp"
+#include "strobe/flowlog/repr/intr/block.hpp"
+#include "strobe/flowlog/repr/intr/memory_location.hpp"
+#include "strobe/flowlog/repr/intr/operation.hpp"
 #include "strobe/flowlog/meta/model.hpp"
 #include "strobe/flowlog/meta/relation.hpp"
 #include <string_view>
 
-namespace strobe::flowlog::intr {
+namespace strobe::flowlog::repr::intr {
 
 class LogicalModel {
 public:
@@ -326,4 +326,4 @@ private:
   Block *current_fork;
 };
 
-} // namespace strobe::flowlog::intr
+} // namespace strobe::flowlog::repr::intr

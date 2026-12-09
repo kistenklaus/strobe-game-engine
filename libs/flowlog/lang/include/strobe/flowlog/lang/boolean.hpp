@@ -1,15 +1,18 @@
 #pragma once
 
 #include "strobe/flowlog/flowlog.hpp"
-#include "strobe/flowlog/intr/memory_location.hpp"
 
 namespace strobe::flowlog {
 
 class boolean {
 public:
+  using runtime_type = bool;
+
   boolean(bool v) noexcept : m_object(v) {}
   boolean(Object<bool> obj) noexcept : m_object(obj) {}
   explicit operator Object<bool>() const noexcept { return m_object; }
+
+  frontend::location _location() const noexcept { return m_object._location(); }
 
   boolean(const boolean &o) noexcept : m_object(flowlog::clone(o.m_object)) {}
   boolean &operator=(const boolean &o) noexcept {
@@ -64,7 +67,7 @@ public:
   }
 
   boolean &operator|=(const boolean &rhs) noexcept {
-    if (m_object.storage() == intr::Storage::Automatic) {
+    if (m_object.storage() == Storage::Auto) {
       m_object = (*this || rhs).m_object;
     } else {
       flowlog::op([](bool &lhs, const bool &rhs) { lhs |= rhs; }, m_object,

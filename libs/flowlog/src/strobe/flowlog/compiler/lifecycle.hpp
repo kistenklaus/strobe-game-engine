@@ -191,7 +191,7 @@ private:
     if (state.constructions != 1) {
       return nullptr;
     }
-    // An explicit static takes its initial value on the first submit.
+    // An automatic result must have the same value on every submit.
     if (result->storage() == Storage::Auto &&
         (state.written || state.discarded ||
          std::ranges::any_of(previous_definitions, [&](NodeId definition) {
@@ -218,7 +218,7 @@ private:
         continue;
       }
       const auto *loc = arg.location();
-      if (loc->storage() == Storage::External ||
+      if (loc->storage() == Storage::External || m_state[loc->index()].written ||
           std::ranges::none_of(graph.incoming(node), [&](EdgeId edge) {
             const auto &dependency = graph.get(edge);
             return dependency.kind == DIR::DependencyKind::Value &&

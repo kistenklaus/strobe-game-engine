@@ -16,11 +16,12 @@ struct Context {
   HashMap<std::type_index, compiler::Type *> types;
 
   ast::Instruction *record_instruction(std::optional<jit::FnCapture> fn,
-                                       Vector<ast::Reference> arguments) {
+                                       Vector<ast::Reference> arguments,
+                                       std::string_view dname = {}) {
     auto *instruction = std::construct_at(
         static_cast<ast::Instruction *>(dsl.instruction_pool.allocate()),
         static_cast<uint32_t>(dsl.instructions.size()), fn,
-        std::move(arguments));
+        std::move(arguments), dname);
     dsl.instructions.push_back(instruction);
     dsl.tokens.emplace_back(instruction);
     return instruction;
@@ -87,6 +88,18 @@ location decl_location(type type, Storage storage,
   return location;
 }
 
+Storage storage_of(location loc) noexcept {
+  return static_cast<const ast::Location *>(loc)->storage();
+}
+
+std::string_view symbol_of(location loc) noexcept {
+  return static_cast<const ast::Location *>(loc)->symbol();
+}
+
+void set_symbol(location loc, std::string_view symbol) noexcept {
+  static_cast<ast::Location *>(loc)->symbol(symbol);
+}
+
 reference prvalue_ref(literal literal) noexcept {
   return record_reference(
       ast::Reference{static_cast<ast::Literal *>(literal), ast::Access::Read});
@@ -109,7 +122,8 @@ reference rvalue_ref(location loc) noexcept {
 }
 
 std::pair<instruction, location>
-emit(jit::FnCapture fn, span<const reference> arguments) noexcept {
+emit(jit::FnCapture fn, span<const reference> arguments,
+     std::string_view dname) noexcept {
   Vector<ast::Reference> operands;
   operands.reserve(arguments.size());
   ast::Location *result = nullptr;
@@ -121,7 +135,7 @@ emit(jit::FnCapture fn, span<const reference> arguments) noexcept {
     }
     operands.push_back(operand);
   }
-  return {context().record_instruction(fn, std::move(operands)), result};
+  return {context().record_instruction(fn, std::move(operands), dname), result};
 }
 
 void discard(location loc) noexcept {
@@ -137,6 +151,10 @@ void begin() noexcept {
 
 void end() { context().dsl.tokens.push_back(compiler::Token::end()); }
 
+void fork() noexcept {
+  context().dsl.tokens.push_back(compiler::Token::fork());
+}
+
 void when(location condition) {
   context().dsl.tokens.push_back(
       compiler::Token::when(static_cast<ast::Location *>(condition)));
@@ -151,10 +169,10 @@ void loop(location condition) {
       compiler::Token::loop(static_cast<ast::Location *>(condition)));
 }
 
-jit::Dylib end_frame() {
+jit::Dylib end_frame(std::uint32_t pipeline_depth) {
   auto dsl = std::move(context().dsl);
   current_context.reset();
-  return compiler::compile(std::move(dsl));
+  return compiler::compile(std::move(dsl), pipeline_depth);
 }
 
 } // namespace frontend

@@ -1,13 +1,13 @@
-#include "strobe/flowlog/intr/task_model.hpp"
+#include "strobe/flowlog/repr/task_model.hpp"
 #include "strobe/core/containers/span.hpp"
 #include "strobe/core/graph/algorithms/topological_sort.hpp"
 #include "strobe/core/graph/graph_builder.hpp"
-#include "strobe/flowlog/intr/block.hpp"
+#include "strobe/flowlog/repr/intr/block.hpp"
 #include <algorithm>
 #include <tuple>
 #include <utility>
 
-namespace strobe::flowlog::compiler {
+namespace strobe::flowlog::repr::compiler {
 
 namespace {
 
@@ -218,4 +218,4 @@ void coalesce_tasks(TaskModel &model) {
   model.submit = build_submit_graph(std::move(tasks), std::move(edges));
 }
 
-} // namespace strobe::flowlog::compiler
+} // namespace strobe::flowlog::repr::compiler
