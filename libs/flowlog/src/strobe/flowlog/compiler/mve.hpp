@@ -395,6 +395,7 @@ private:
 } // namespace detail
 
 [[nodiscard]] inline SIR mve(const TIR &tir, std::uint32_t pipeline_depth = 2) {
+  ZoneScopedN("flowlog::mve");
   if (pipeline_depth == 0) {
     throw std::invalid_argument("Flowlog pipeline depth must be positive");
   }

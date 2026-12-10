@@ -52,6 +52,11 @@ literal decl_literal(T &&value) noexcept {
 
 namespace detail {
 
+template <typename Fn>
+using call_operator_ref_t =
+    std::conditional_t<call_operator_is_rvalue_ref_qualified_v<Fn>, Fn &&,
+                       Fn &>;
+
 template <typename Param>
 inline constexpr bool constructs_location =
     std::is_pointer_v<Param> && std::is_object_v<std::remove_pointer_t<Param>>;
@@ -75,9 +80,9 @@ template <typename Param> decltype(auto) unpack_argument(void *arg) noexcept {
 }
 
 template <typename Fn, typename... Params, std::size_t... Indices>
-instruction emit(const Fn &fn, Types<Params...>,
-                 std::index_sequence<Indices...>,
-                 span<const location> arguments, std::string_view dname) noexcept {
+instruction
+emit(const Fn &fn, Types<Params...>, std::index_sequence<Indices...>,
+     span<const location> arguments, std::string_view dname) noexcept {
   static_assert(
       std::is_void_v<call_operator_return_t<Fn>>,
       "Flowlog operations construct results through pointer parameters");
@@ -113,7 +118,8 @@ instruction emit(const Fn &fn, Types<Params...>,
         return Fn{};
       }
     }(argv);
-    closure(unpack_argument<Params>(argv[Indices + offset])...);
+    static_cast<call_operator_ref_t<Fn>>(closure)(
+        unpack_argument<Params>(argv[Indices + offset])...);
   });
   return frontend::emit(capture, references, dname).first;
 }

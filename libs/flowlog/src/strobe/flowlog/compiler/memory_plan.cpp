@@ -7,6 +7,7 @@
 namespace strobe::flowlog::compiler {
 
 MemoryPlan plan_memory(const SIR &sir) {
+  ZoneScopedN("flowlog::plan_memory");
   MemoryPlan plan;
   plan.resource_offsets.resize(sir.resources.size());
   plan.guard_offsets.resize(sir.resources.size());
@@ -32,7 +33,8 @@ MemoryPlan plan_memory(const SIR &sir) {
     if (const auto *call = std::get_if<SIR::Call>(&invocation.value);
         call && call->lazy) {
       guarded = call->result;
-    } else if (const auto *end = std::get_if<SIR::LifetimeEnd>(&invocation.value);
+    } else if (const auto *end =
+                   std::get_if<SIR::LifetimeEnd>(&invocation.value);
                end && end->if_constructed) {
       guarded = end->resource;
     }

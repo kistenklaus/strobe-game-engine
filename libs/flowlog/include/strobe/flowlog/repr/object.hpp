@@ -3,6 +3,7 @@
 #include "strobe/flowlog/repr/intr/intr.hpp"
 #include "strobe/flowlog/repr/intr/memory_location.hpp"
 #include "strobe/jit/jit.hpp"
+#include <cstddef>
 #include <type_traits>
 
 namespace strobe::flowlog::repr {
@@ -11,6 +12,10 @@ template <typename T> class Object {
 public:
   using runtime_type = T;
   explicit Object(intr::MemoryLocation *loc) noexcept : m_location(loc) {}
+
+  Object(std::nullptr_t, std::string_view name = {})
+    requires std::is_pointer_v<T>
+      : Object(static_cast<T>(nullptr), name) {}
 
   Object(T const_value, std::string_view name = {})
     requires(std::is_trivially_copyable_v<T> &&

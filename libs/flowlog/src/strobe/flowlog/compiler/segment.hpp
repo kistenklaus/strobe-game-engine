@@ -76,6 +76,7 @@ private:
 
 [[nodiscard]] inline OIR segment(const ast::Node &root,
                                  span<const LocationDecl> locations) {
+  ZoneScopedN("flowlog::segment");
   return detail::Segmentation{}.build(root, locations);
 }
 

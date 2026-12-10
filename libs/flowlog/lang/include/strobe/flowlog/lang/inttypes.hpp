@@ -21,13 +21,15 @@ public:
     if (this == &o) {
       return *this;
     }
-    m_object = flowlog::clone(o.m_object);
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs = rhs; },
+                m_object, o.m_object);
     return *this;
   }
 
-  frontend::location _location() const noexcept {
-    return m_object._location();
-  }
+  operator Object<runtime_type>() noexcept { return m_object; }
+
+  frontend::location _location() const noexcept { return m_object._location(); }
 
   friend boolean operator==(const integral &lhs, const integral &rhs) noexcept {
     return flowlog::op(
@@ -167,112 +169,72 @@ public:
   }
 
   integral &operator+=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this + rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs += rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs += rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator-=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this - rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs -= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs -= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator*=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this * rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs *= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs *= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator/=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this / rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs /= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs /= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator%=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this % rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs %= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs %= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator&=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this & rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs &= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs &= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator|=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this | rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs |= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs |= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator^=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this ^ rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs ^= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs ^= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator<<=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this << rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs <<= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs <<= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator>>=(const integral &rhs) noexcept {
-    if (m_object.storage() == Storage::Auto) {
-      m_object = (*this >> rhs).m_object;
-    } else {
-      flowlog::op([](runtime_type &lhs,
-                     const runtime_type &rhs) noexcept { lhs >>= rhs; },
-                  m_object, rhs.m_object);
-    }
+    flowlog::op([](runtime_type &lhs,
+                   const runtime_type &rhs) noexcept { lhs >>= rhs; },
+                m_object, rhs.m_object);
     return *this;
   }
 

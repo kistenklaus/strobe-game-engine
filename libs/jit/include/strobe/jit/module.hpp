@@ -181,7 +181,7 @@ public:
    * \param body A callable that emits the function body.
    * \return A handle to the generated function.
    * \attention 1. Function names must be non-empty and unique within the
-   * module.
+   * module. The name __strobe_jit_shutdown is reserved for strobe-jit.
    */
   template <typename BodyFn>
   Function def(std::string_view name, BodyFn &&body) noexcept {
@@ -214,7 +214,8 @@ public:
   void on_load(Function function) noexcept;
 
   /**
-   * \brief Registers a generated function to run when the dylib is unloaded.
+   * \brief Registers a generated function to run before a LoadedDylib closes
+   * its library handle.
    * \code{.cpp}
    * void on_unload(Function function) noexcept;
    * \endcode
@@ -223,7 +224,7 @@ public:
    * \attention 1. This operation may be called at most once for a module.
    * \attention 2. The function must belong to this module.
    * \attention 3. The caller must finish all work using the loaded instance
-   * before unloading it.
+   * before releasing it.
    */
   void on_unload(Function function) noexcept;
 

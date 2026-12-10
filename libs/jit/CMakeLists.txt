@@ -4,23 +4,27 @@ find_package(LLVM CONFIG REQUIRED)
 find_package(LLD CONFIG REQUIRED)
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 
-add_library(strobe-jit STATIC
+add_library(strobe-jit-dylib STATIC
   src/strobe/jit/dylib.cpp
+)
+add_library(strobe::jit-dylib ALIAS strobe-jit-dylib)
+
+target_include_directories(strobe-jit-dylib PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_compile_features(strobe-jit-dylib PUBLIC cxx_std_20)
+target_link_libraries(strobe-jit-dylib PRIVATE ${CMAKE_DL_LIBS})
+
+add_library(strobe-jit STATIC
   src/strobe/jit/module.cpp
 )
-
-target_include_directories(strobe-jit
-  PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-)
+add_library(strobe::jit ALIAS strobe-jit)
 
 target_include_directories(strobe-jit
   SYSTEM PRIVATE
     ${LLVM_INCLUDE_DIRS}
     ${LLD_INCLUDE_DIRS}
 )
-
-target_compile_features(strobe-jit PUBLIC cxx_std_20)
 
 separate_arguments(
   LLVM_COMPILE_OPTIONS
@@ -34,14 +38,16 @@ target_compile_options(strobe-jit
 )
 
 target_link_libraries(strobe-jit
+  PUBLIC
+    strobe-jit-dylib
   PRIVATE
     LLVM
     lldELF
     lldCommon
-    ${CMAKE_DL_LIBS}
+    strobe::tracy
 )
 
-set_target_properties(strobe-jit PROPERTIES
+set_target_properties(strobe-jit strobe-jit-dylib PROPERTIES
   POSITION_INDEPENDENT_CODE ON
 )
 

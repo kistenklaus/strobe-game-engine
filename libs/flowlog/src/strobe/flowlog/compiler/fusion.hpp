@@ -140,6 +140,7 @@ fuse_submit(const Graph<LIR::Segment, LIR::Dependency> &submit) {
 } // namespace detail
 
 [[nodiscard]] inline TIR fusion(LIR lir) {
+  ZoneScopedN("flowlog::fusion");
   return {
       .init = {std::move(lir.init)},
       .submit = detail::fuse_submit(lir.submit),

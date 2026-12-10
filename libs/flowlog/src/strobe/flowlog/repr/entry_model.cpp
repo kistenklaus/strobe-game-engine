@@ -15,6 +15,7 @@ struct ResourceState {
   bool retained = false;
   bool construction_planned = false;
   std::optional<slot_id> construction_job{};
+  Vector<slot_id> lazy_input_users{};
 };
 
 struct SlotReuse {
@@ -288,8 +289,10 @@ public:
   }
 
   void buildShutdown(const Task &task, const Graph<OpNode> &ops) {
-    for (NodeId id : task.ops) {
-      const auto *op = ops.get(id).operation;
+    // Finalizers are recorded in declaration order. Tear down later statics
+    // first so objects constructed from earlier statics can release them.
+    for (size_t i = task.ops.size(); i > 0; --i) {
+      const auto *op = ops.get(task.ops[i - 1]).operation;
       assert(op->arguments.size() == 1);
       const auto *location =
           std::get<intr::MemoryLocation *>(op->arguments.front());
@@ -476,18 +479,36 @@ private:
       }
     }
     for (resource_id resource : body.accesses) {
-      const auto constructor = m_resourceStates[resource].construction_job;
+      const auto &state = m_resourceStates[resource];
+      const auto constructor = state.construction_job;
       if (constructor && *constructor != slot) {
         const auto source = *constructor < first_job_slot
                                 ? DependencySource::Stored
                                 : DependencySource::CurrentSubmit;
         submits[slot].dependencies.emplace_back(*constructor, source);
       }
+      // Initializers disappear from later entries. Keep their earlier accesses
+      // to shared inputs ordered even when no constructor remains in this entry.
+      for (const auto initializer : state.lazy_input_users) {
+        if (initializer >= first_job_slot) {
+          break;
+        }
+        submits[slot].dependencies.emplace_back(initializer,
+                                                 DependencySource::Stored);
+      }
     }
   }
 
   void addLazyInputDependencies(slot_id slot, const Invocation &invocation) {
     const auto inputs = span<const InvocationArg>{invocation.arguments}.subspan(1);
+    for (const auto &input : inputs) {
+      if (const auto *resource = std::get_if<resource_id>(&input)) {
+        auto &users = m_resourceStates[*resource].lazy_input_users;
+        if (users.empty() || users.back() != slot) {
+          users.push_back(slot);
+        }
+      }
+    }
     for (const Entry &previous : entries) {
       for (slot_id source : previous.nodes) {
         const auto &accesses = jobBody(source).accesses;

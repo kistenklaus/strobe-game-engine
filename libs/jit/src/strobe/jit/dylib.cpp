@@ -1,9 +1,12 @@
 #include "strobe/jit/dylib.hpp"
 
+#include "lifecycle.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -38,19 +41,21 @@ public:
 
 class LoadedDylibImpl {
 public:
-#if defined(_WIN32)
-  LoadedDylibImpl(DylibHandle handle,
-                  std::filesystem::path backing_file) noexcept
-      : m_handle(handle), m_backing_file(std::move(backing_file)) {}
-#else
-  explicit LoadedDylibImpl(DylibHandle handle) noexcept : m_handle(handle) {}
-#endif
-
+  LoadedDylibImpl() = default;
   LoadedDylibImpl(const LoadedDylibImpl &) = delete;
   LoadedDylibImpl &operator=(const LoadedDylibImpl &) = delete;
 
   ~LoadedDylibImpl() noexcept {
     if (m_handle != nullptr) {
+#if defined(_WIN32)
+      const auto address = ::GetProcAddress(m_handle, shutdown_symbol);
+#else
+      const auto address = ::dlsym(m_handle, shutdown_symbol);
+#endif
+      if (address != nullptr) {
+        reinterpret_cast<void (*)() noexcept>(address)();
+      }
+
 #if defined(_WIN32)
       ::FreeLibrary(m_handle);
 #else
@@ -280,32 +285,14 @@ LoadedDylib Dylib::open() const {
     throw std::logic_error("Cannot open a moved-from dynamic library");
   }
 
+  auto loaded = std::make_unique<detail::LoadedDylibImpl>();
 #if defined(_WIN32)
-  const std::filesystem::path backing_file = createTemporaryFile();
-  try {
-    writeImage(backing_file, m_internal->m_image);
-  } catch (...) {
-    std::error_code error;
-    std::filesystem::remove(backing_file, error);
-    throw;
-  }
-
-  detail::DylibHandle handle = ::LoadLibraryW(backing_file.c_str());
-  if (handle == nullptr) {
-    const DWORD error_code = ::GetLastError();
-    std::error_code ignored;
-    std::filesystem::remove(backing_file, ignored);
+  loaded->m_backing_file = createTemporaryFile();
+  writeImage(loaded->m_backing_file, m_internal->m_image);
+  loaded->m_handle = ::LoadLibraryW(loaded->m_backing_file.c_str());
+  if (loaded->m_handle == nullptr) {
     throw std::runtime_error("Failed to open dynamic library: " +
-                             windowsErrorMessage(error_code));
-  }
-
-  try {
-    return LoadedDylib{new detail::LoadedDylibImpl(handle, backing_file)};
-  } catch (...) {
-    ::FreeLibrary(handle);
-    std::error_code error;
-    std::filesystem::remove(backing_file, error);
-    throw;
+                             windowsErrorMessage(::GetLastError()));
   }
 #else
   TemporaryFile backing_file;
@@ -313,22 +300,17 @@ LoadedDylib Dylib::open() const {
   backing_file.close();
 
   ::dlerror();
-  detail::DylibHandle handle =
+  loaded->m_handle =
       ::dlopen(backing_file.path().c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (handle == nullptr) {
+  if (loaded->m_handle == nullptr) {
     const char *error = ::dlerror();
     throw std::runtime_error(
         "Failed to open dynamic library: " +
         std::string(error == nullptr ? "unknown error" : error));
   }
 
-  try {
-    return LoadedDylib{new detail::LoadedDylibImpl(handle)};
-  } catch (...) {
-    ::dlclose(handle);
-    throw;
-  }
 #endif
+  return LoadedDylib{loaded.release()};
 }
 
 LoadedDylib::LoadedDylib(detail::LoadedDylibImpl *internal) noexcept

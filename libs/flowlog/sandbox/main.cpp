@@ -79,18 +79,22 @@ int main() {
   flowlog::uint32_t sum =
       flowlog::static_op([](uint32_t *const &x) { return *x; }, out);
 
+  flowlog::uint32_t tmp = flowlog::op(
+      [](const uint32_t &sum, uint32_t *&) { return sum; }, sum, out);
+
   for (uint32_t j = 0; j < 16; ++j) {
-    flowlog::fork();
+    flowlog::begin_block();
 
     flowlog::uint32_t x = 0;
     for (uint32_t i = 0; i < 100; ++i) {
       x += 1;
     }
+    flowlog::end_block();
 
-    flowlog::fork();
-
-    sum += x;
+    tmp += x;
   }
+
+  sum = tmp;
 
   flowlog::named_op(
       "print",
@@ -103,6 +107,27 @@ int main() {
         FrameMark;
       },
       out, sum);
+
+  flowlog::discard(static_cast<flowlog::Object<uint32_t>>(sum));
+  // TODO: Investigate if there is a good reason why sum is double buffered.
+  // I understand that's how the current compiler pass works, but
+  // in principle double buffering sum, doesn't increase the amount of
+  // parallism. So why double buffer it. Imagine sum would be a large object
+  // with something like sizeof(sum) > 1Mb, it would seem like a horrible idea
+  // to double buffer it.
+  //
+  // NOTE:
+  // The real reason why we should fix this is that later it might not be a
+  // buffer and instead if might be a VkImage or a VkBuffer,
+  // double buffering those objects without improving parallism seems like a bad
+  // idea.
+  // NOTE of NOTE: the device synchronization will be a seperate problem by itself 
+  // and later the user provided device synchronization primitives like submit, fence waits, semaphores, 
+  // command buffer recordings and device resource accesses, will imply their own dependencies which would then induce 
+  // double buffering by, providing the compiler with knowlege how the resolve those dependencies, 
+  // likely the collision between host and device synchronization will be submits and fence waits.
+  // Command buffer recording, semaphores imply a device order and fence wait and submit connect the device order to 
+  // the host execution order (basically what the vulkan memory model (vmm) describes).
 
   auto dylib = flowlog::end();
 
@@ -171,25 +196,25 @@ int main() {
   jit::native_function touch = loaded.get("touch");
 
   const auto start = std::chrono::steady_clock::now();
-  constexpr uint32_t ITERATIONS = 100;
+  constexpr uint32_t ITERATIONS = 1000;
   for (uint32_t i = 0; i < ITERATIONS; ++i) {
     submit(&submitInfo);
-    // {
-    //   auto jid = scheduler.acquire();
-    //   flowlog::TouchInfo info{
-    //       .name = "output",
-    //       .jid = std::bit_cast<flowlog::JobHandle>(jid),
-    //   };
-    //   touch(&info);
-    //   if (info.jid != flowlog::no_job) {
-    //     scheduler.addDependency(jid, std::bit_cast<sync::job_id>(info.jid));
-    //   }
-    //
-    //   scheduler.submit(jid, [ptr]() noexcept {
-    //     const int res = *ptr;
-    //     fmt::println("res = {}", res);
-    //   });
-    // }
+    {
+      auto jid = scheduler.acquire();
+      flowlog::TouchInfo info{
+          .name = "output",
+          .jid = std::bit_cast<flowlog::JobHandle>(jid),
+      };
+      touch(&info);
+      if (info.jid != flowlog::no_job) {
+        scheduler.addDependency(jid, std::bit_cast<sync::job_id>(info.jid));
+      }
+
+      scheduler.submit(jid, [ptr]() noexcept {
+        const int res = *ptr;
+        fmt::println("res = {}", res);
+      });
+    }
   }
   scheduler.stop();
   const auto end = std::chrono::steady_clock::now();

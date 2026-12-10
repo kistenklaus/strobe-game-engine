@@ -1,6 +1,9 @@
 #include "strobe/jit/module.hpp"
 
+#include "lifecycle.hpp"
+
 #include <lld/Common/Driver.h>
+#include <tracy/Tracy.hpp>
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
@@ -221,7 +224,8 @@ void linkSharedObject(llvm::StringRef object_path,
 
 llvm::Function *createLifecycleWrapper(llvm::Module &module,
                                        llvm::Function &callback,
-                                       llvm::StringRef name) {
+                                       llvm::StringRef name,
+                                       llvm::GlobalValue::LinkageTypes linkage) {
   auto *type = callback.getFunctionType();
   if (type->getNumParams() != 1 || !type->getParamType(0)->isPointerTy() ||
       !type->getReturnType()->isVoidTy()) {
@@ -232,7 +236,7 @@ llvm::Function *createLifecycleWrapper(llvm::Module &module,
   auto *wrapper_type = llvm::FunctionType::get(llvm::Type::getVoidTy(context),
                                                /*isVarArg=*/false);
   auto *wrapper = llvm::Function::Create(
-      wrapper_type, llvm::GlobalValue::InternalLinkage, name, module);
+      wrapper_type, linkage, name, module);
   llvm::IRBuilder<> builder(
       llvm::BasicBlock::Create(context, "entry", wrapper));
   auto *pointer_type = llvm::cast<llvm::PointerType>(type->getParamType(0));
@@ -508,11 +512,12 @@ void BodyBuilder::switch_call(Pointer selector, std::span<const Function> cases,
                               Pointer argument) noexcept {
   auto *function = m_owner->resolve(Function{m_owner, m_function_id});
   llvm::IRBuilder<> builder(&function->getEntryBlock());
-  auto *index = builder.CreateAlignedLoad(
-      builder.getInt32Ty(), m_owner->resolve(selector, builder),
-      llvm::Align(alignof(std::uint32_t)));
+  auto *index = builder.CreateAlignedLoad(builder.getInt32Ty(),
+                                          m_owner->resolve(selector, builder),
+                                          llvm::Align(alignof(std::uint32_t)));
   auto *argument_value = m_owner->resolve(argument, builder);
-  auto *exit = llvm::BasicBlock::Create(m_owner->context, "switch.exit", function);
+  auto *exit =
+      llvm::BasicBlock::Create(m_owner->context, "switch.exit", function);
   auto *dispatch =
       builder.CreateSwitch(index, exit, static_cast<unsigned>(cases.size()));
   for (std::size_t i = 0; i < cases.size(); ++i) {
@@ -553,6 +558,9 @@ BodyBuilder Module::beginDefinition(std::string_view name,
   llvm::StringRef function_name(name.data(), name.size());
   if (function_name.empty()) {
     detail::fail("strobe-jit function name cannot be empty");
+  }
+  if (function_name == detail::shutdown_symbol) {
+    detail::fail("strobe-jit function name is reserved for shutdown");
   }
   if (m_internal->module->getFunction(function_name) != nullptr) {
     detail::fail("strobe-jit function name is already defined");
@@ -650,9 +658,9 @@ void Module::on_load(Function function) noexcept {
     detail::fail("strobe-jit module already has an on-load function");
   }
 
-  auto *wrapper = detail::createLifecycleWrapper(*m_internal->module,
-                                                 *m_internal->resolve(function),
-                                                 "__strobe_jit_on_load");
+  auto *wrapper = detail::createLifecycleWrapper(
+      *m_internal->module, *m_internal->resolve(function),
+      "__strobe_jit_on_load", llvm::GlobalValue::InternalLinkage);
   llvm::appendToGlobalCtors(*m_internal->module, wrapper, 65535);
   m_internal->has_on_load = true;
 }
@@ -665,14 +673,14 @@ void Module::on_unload(Function function) noexcept {
     detail::fail("strobe-jit module already has an on-unload function");
   }
 
-  auto *wrapper = detail::createLifecycleWrapper(*m_internal->module,
-                                                 *m_internal->resolve(function),
-                                                 "__strobe_jit_on_unload");
-  llvm::appendToGlobalDtors(*m_internal->module, wrapper, 65535);
+  detail::createLifecycleWrapper(
+      *m_internal->module, *m_internal->resolve(function),
+      detail::shutdown_symbol, llvm::GlobalValue::ExternalLinkage);
   m_internal->has_on_unload = true;
 }
 
 Dylib Module::compile() const {
+  ZoneScopedN("jit::Module::compile");
   if (m_internal == nullptr) {
     throw std::logic_error("strobe-jit cannot compile a moved-from module");
   }

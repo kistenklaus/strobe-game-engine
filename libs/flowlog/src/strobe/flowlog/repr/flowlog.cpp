@@ -7,10 +7,11 @@
 #include "strobe/flowlog/repr/op_model.hpp"
 #include "strobe/flowlog/repr/task_model.hpp"
 #include <cassert>
+#include <stdexcept>
 
 namespace strobe::flowlog::repr::intr {
 
-static Box<LogicalModel> m_context;
+static thread_local Box<LogicalModel> m_context;
 
 void begin_ctx() { m_context = make_box<LogicalModel, Mallocator>({}); }
 
@@ -53,12 +54,17 @@ void discard(MemoryLocation *loc) noexcept { ctx()->emit_discard(loc); }
 void task_fork(bool weak) noexcept { ctx()->emit_fork(weak); }
 
 jit::Dylib end_ctx(std::uint32_t pipeline_depth) {
+  if (pipeline_depth == 0) {
+    throw std::invalid_argument("Flowlog pipeline depth must be positive");
+  }
   auto *context = ctx();
   context->finalize();
-  auto task_model = compiler::build_task_model(compiler::build_op_model(context));
+  auto task_model =
+      compiler::build_task_model(compiler::build_op_model(context));
   compiler::coalesce_tasks(task_model);
 
-  const auto entry_model = compiler::build_entry_model(task_model, pipeline_depth);
+  const auto entry_model =
+      compiler::build_entry_model(task_model, pipeline_depth);
   const auto memory_plan = compiler::plan_memory(entry_model);
   auto module = compiler::codegen(entry_model, memory_plan);
   return module.compile();

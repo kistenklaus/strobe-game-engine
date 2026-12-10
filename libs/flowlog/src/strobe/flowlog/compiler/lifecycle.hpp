@@ -218,7 +218,8 @@ private:
         continue;
       }
       const auto *loc = arg.location();
-      if (loc->storage() == Storage::External || m_state[loc->index()].written ||
+      if (loc->storage() == Storage::External ||
+          m_state[loc->index()].written ||
           std::ranges::none_of(graph.incoming(node), [&](EdgeId edge) {
             const auto &dependency = graph.get(edge);
             return dependency.kind == DIR::DependencyKind::Value &&
@@ -578,6 +579,7 @@ private:
 } // namespace detail
 
 [[nodiscard]] inline LIR lifecycle(const DIR &dir) {
+  ZoneScopedN("flowlog::lifecycle");
   return detail::Lifecycle(dir).build();
 }
 

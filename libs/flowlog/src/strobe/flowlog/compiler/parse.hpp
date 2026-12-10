@@ -96,6 +96,7 @@ private:
 // The arena owns the nodes. Their instruction and location pointers borrow the
 // DSL.
 [[nodiscard]] inline ast::Node *parse(const DSL &dsl, ast::Arena &arena) {
+  ZoneScopedN("flowlog::parse");
   return detail::Parser(dsl.tokens, arena).parse_root();
 }
 

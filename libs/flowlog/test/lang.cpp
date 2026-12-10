@@ -172,7 +172,7 @@ TEST(FlowlogLang, Int64OperatorsMatchNativeOperations) {
                  {expected, expected, expected, expected, expected, expected});
 }
 
-TEST(FlowlogLang, Int64CompoundAssignmentRespectsStorage) {
+TEST(FlowlogLang, Int64CompoundAssignmentUpdatesAliasedObjects) {
   flowlog::begin();
   flowlog::Object<std::int64_t> original = 3;
   auto persistent = flowlog::static_op([]() noexcept -> std::int64_t { return 0; });
@@ -182,14 +182,85 @@ TEST(FlowlogLang, Int64CompoundAssignmentRespectsStorage) {
   counter += 1;
 
   auto result = flowlog::op(
-      [](const std::int64_t &before, const std::int64_t &after,
+      [](const std::int64_t &aliased_value, const std::int64_t &wrapped_value,
          const std::int64_t &count) noexcept {
-        return 100 * before + 10 * after + count;
+        return 100 * aliased_value + 10 * wrapped_value + count;
       },
       original, automatic, persistent);
   record_output(result);
 
-  expect_outputs(flowlog::end(), {351, 352, 353, 354, 355, 356});
+  expect_outputs(flowlog::end(), {551, 552, 553, 554, 555, 556});
+}
+
+TEST(FlowlogLang, AssignmentUpdatesStaticIntegerAndBooleanObjects) {
+  flowlog::begin();
+  const auto number =
+      flowlog::static_op([]() noexcept -> std::int64_t { return 0; });
+  const auto flag = flowlog::static_op([]() noexcept { return false; });
+  flowlog::int64_t counter = number;
+  flowlog::boolean enabled = flag;
+  counter = 7;
+  enabled = true;
+  const auto result = flowlog::op(
+      [](const std::int64_t &value, const bool &active) noexcept {
+        return 10 * value + active;
+      },
+      number, flag);
+  record_output(result);
+
+  expect_outputs(flowlog::end(), {71, 71, 71, 71, 71, 71});
+}
+
+void expect_automatic_update_in_branch(const auto &update) {
+  flowlog::begin();
+  const auto frame = flowlog::static_op([]() noexcept { return 0; });
+  flowlog::op([](int &value) noexcept { ++value; }, frame);
+  const auto condition =
+      flowlog::op([](const int &value) noexcept { return value % 2 != 0; }, frame);
+  flowlog::int64_t result = 3;
+  flowlog::when(condition);
+  update(result);
+  flowlog::end_block();
+  record_output(result);
+
+  expect_outputs(flowlog::end(), {5, 3, 5, 3, 5, 3});
+}
+
+TEST(FlowlogLang, ExplicitWriteUpdatesAutomaticValueAcrossBranch) {
+  expect_automatic_update_in_branch([](flowlog::int64_t &result) {
+    flowlog::op([](std::int64_t &value) noexcept { value += 2; }, result);
+  });
+}
+
+TEST(FlowlogLang, AutomaticCompoundAssignmentPreservesUntakenBranchValue) {
+  expect_automatic_update_in_branch(
+      [](flowlog::int64_t &result) { result += 2; });
+}
+
+TEST(FlowlogLang, AutomaticCopyAssignmentPreservesUntakenBranchValue) {
+  expect_automatic_update_in_branch(
+      [](flowlog::int64_t &result) { result = 5; });
+}
+
+TEST(FlowlogLang, BooleanAssignmentsPreserveUntakenBranchValues) {
+  flowlog::begin();
+  const auto frame = flowlog::static_op([]() noexcept { return 0; });
+  flowlog::op([](int &value) noexcept { ++value; }, frame);
+  const auto condition =
+      flowlog::op([](const int &value) noexcept { return value % 2 != 0; }, frame);
+  flowlog::boolean assigned = true;
+  const flowlog::Object<bool> original = false;
+  flowlog::boolean combined = original;
+  flowlog::when(condition);
+  assigned = false;
+  combined |= true;
+  flowlog::end_block();
+  const auto result = flowlog::op(
+      [](const bool &a, const bool &b) noexcept { return 10 * a + b; },
+      assigned, original);
+  record_output(result);
+
+  expect_outputs(flowlog::end(), {1, 10, 1, 10, 1, 10});
 }
 
 TEST(FlowlogLang, IntegralComparisonsProduceSymbolicBooleans) {
@@ -305,6 +376,45 @@ TEST(FlowlogLang, TouchChainsRealHostJobsAcrossSchedulerSlotReuse) {
   for (std::size_t i = 0; i < frames; ++i) {
     EXPECT_EQ(values[i], static_cast<int>(i + 1)) << "submit " << i;
   }
+}
+
+TEST(FlowlogLang, ManyExternalsCanShareOneSchedulerPrerequisite) {
+  std::array<std::string, sync::JobScheduler::SLOT_COUNT> names;
+  flowlog::begin();
+  const auto output = flowlog::external<int *>("output");
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    names[i] = "input_" + std::to_string(i);
+    const auto input = flowlog::external<int>(names[i]);
+    flowlog::op([](const int &value, int *&out) noexcept { *out += value; },
+                input, output);
+  }
+  const auto dylib = flowlog::end().open();
+  int total = 0;
+  auto *destination = &total;
+  const auto bind = dylib.get("bind");
+  flowlog::BindInfo output_binding{"output", &destination, sizeof(destination)};
+  bind(&output_binding);
+
+  sync::allocator allocator;
+  sync::JobScheduler scheduler{&allocator, 2};
+  auto runtime = submit_info(scheduler);
+  const auto gate = scheduler.acquire();
+  const auto handle = std::bit_cast<flowlog::JobHandle>(gate);
+  const auto touch = dylib.get("touch");
+  int input_value = 1;
+  for (const auto &name : names) {
+    flowlog::BindInfo binding{name.c_str(), &input_value, sizeof(input_value)};
+    bind(&binding);
+    flowlog::TouchInfo handoff{name.c_str(), handle};
+    touch(&handoff);
+  }
+
+  const auto submit = dylib.get("submit");
+  submit(&runtime);
+  submit(&runtime);
+  scheduler.submit(gate, []() noexcept {});
+  scheduler.stop();
+  EXPECT_EQ(total, 2 * static_cast<int>(names.size()));
 }
 
 TEST(FlowlogLang, SerializedDylibPreservesMultishotExecution) {

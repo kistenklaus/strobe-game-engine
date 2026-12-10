@@ -707,7 +707,7 @@ int main() {
     queue.wait(image);
 
     frame.ready = queue.submit(&cmd);
-    frame.ready.wait();
+    // frame.ready.wait();
     queue.present(std::move(image));
 
     frameIndex = frameIndex + 1;

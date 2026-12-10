@@ -2,6 +2,7 @@
 #include "strobe/core/containers/small_vector.hpp"
 #include "strobe/core/containers/span.hpp"
 #include "strobe/flowlog/abi.hpp"
+#include "strobe/flowlog/compiler/submit_dependencies.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -13,6 +14,8 @@
 namespace strobe::flowlog::repr::compiler {
 
 namespace {
+
+using flowlog::compiler::detail::AddDependenciesCall;
 
 struct TryBindCall {
   const BindInfo *info;
@@ -33,12 +36,6 @@ struct AcquireCall {
   JobHandle *result;
 };
 
-struct AddDependencyCall {
-  const SubmitInfo *runtime;
-  const JobHandle *job;
-  const JobHandle *dependency;
-};
-
 struct SubmitCall {
   const SubmitInfo *runtime;
   const JobHandle *job;
@@ -57,7 +54,7 @@ struct Buildins {
   jit::FnCapture try_bind;
   jit::FnCapture try_touch;
   jit::FnCapture acquire;
-  jit::FnCapture add_dependency;
+  jit::FnCapture add_dependencies;
   jit::FnCapture submit;
   jit::FnCapture destroy_if_constructed;
 };
@@ -82,14 +79,7 @@ Buildins capture_buildins() {
         const auto &call = *static_cast<AcquireCall *>(argument);
         *call.result = call.runtime->acquire(call.runtime->scheduler);
       }),
-      .add_dependency = jit::capture([](void *argument) noexcept {
-        const auto &call = *static_cast<AddDependencyCall *>(argument);
-        const JobHandle dependency = *call.dependency;
-        if (dependency != no_job) {
-          call.runtime->add_dependency(call.runtime->scheduler, *call.job,
-                                       dependency);
-        }
-      }),
+      .add_dependencies = flowlog::compiler::detail::capture_add_dependencies(),
       .submit = jit::capture([](void *argument) noexcept {
         const auto &call = *static_cast<SubmitCall *>(argument);
         const JobEntry entry =
@@ -273,6 +263,11 @@ Vector<jit::Function> def_entries(jit::Module &module, const EntryModel &model,
         index + 1 == model.entries.size()
             ? static_cast<std::uint32_t>(model.cycle_start)
             : index + 1;
+    std::size_t max_dependencies = 0;
+    for (const auto slot : entry.nodes) {
+      max_dependencies =
+          std::max(max_dependencies, model.submits[slot].dependencies.size());
+    }
     entries[index] = module.def(
         fmt::format("entry_{}", entry.index), jit::Linkage::Internal,
         [&](jit::BodyBuilder &body, jit::Pointer runtime) {
@@ -283,13 +278,17 @@ Vector<jit::Function> def_entries(jit::Module &module, const EntryModel &model,
           };
           const auto acquire =
               body.alloca(sizeof(AcquireCall), alignof(AcquireCall));
-          const auto dependency = body.alloca(sizeof(AddDependencyCall),
-                                              alignof(AddDependencyCall));
+          const auto dependency = body.alloca(sizeof(AddDependenciesCall),
+                                              alignof(AddDependenciesCall));
+          const auto prerequisites = body.alloca(
+              max_dependencies * sizeof(JobHandle), alignof(JobHandle));
           const auto submit =
               body.alloca(sizeof(SubmitCall), alignof(SubmitCall));
           body.store(acquire + offsetof(AcquireCall, runtime), runtime);
-          body.store(dependency + offsetof(AddDependencyCall, runtime),
+          body.store(dependency + offsetof(AddDependenciesCall, runtime),
                      runtime);
+          body.store(dependency + offsetof(AddDependenciesCall, prerequisites),
+                     prerequisites);
           body.store(submit + offsetof(SubmitCall, runtime), runtime);
 
           for (std::size_t i = 0; i < entry.nodes.size(); ++i) {
@@ -298,10 +297,9 @@ Vector<jit::Function> def_entries(jit::Module &module, const EntryModel &model,
             const auto &job = jobs[*submission.job];
             const auto current_job = current_handle(i);
             body.store(acquire + offsetof(AcquireCall, result), current_job);
-            body.store(dependency + offsetof(AddDependencyCall, job),
-                       current_job);
             body.store(submit + offsetof(SubmitCall, job), current_job);
             body.call(buildins.acquire, acquire);
+            std::size_t count = 0;
             for (const auto &[prerequisite, source] : submission.dependencies) {
               auto handle = stored_handle(prerequisite);
               if (source == DependencySource::CurrentSubmit) {
@@ -313,9 +311,14 @@ Vector<jit::Function> def_entries(jit::Module &module, const EntryModel &model,
                 assert(predecessor != end && *predecessor == prerequisite);
                 handle = current_handle(predecessor - first);
               }
-              body.store(dependency + offsetof(AddDependencyCall, dependency),
-                         handle);
-              body.call(buildins.add_dependency, dependency);
+              body.copy<JobHandle>(prerequisites + count++ * sizeof(JobHandle),
+                                   handle);
+            }
+            if (count != 0) {
+              body.store(dependency + offsetof(AddDependenciesCall, job),
+                         current_job);
+              body.store(dependency + offsetof(AddDependenciesCall, count), count);
+              body.call(buildins.add_dependencies, dependency);
             }
 
             body.store(submit + offsetof(SubmitCall, entry), job.entry);

@@ -10,8 +10,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <gtest/gtest.h>
+#include <initializer_list>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -38,6 +41,14 @@ public:
   void complete(flowlog::JobHandle id) { m_jobs.at(id).complete = true; }
 
   bool completed(flowlog::JobHandle id) const { return m_jobs.at(id).complete; }
+
+  std::size_t dependency_registrations(flowlog::JobHandle dependency) const {
+    std::size_t count = 0;
+    for (const auto &job : m_jobs) {
+      count += std::ranges::count(job.dependencies, dependency);
+    }
+    return count;
+  }
 
   void submit(const LoadedDylib &dylib) {
     flowlog::SubmitInfo runtime{
@@ -109,8 +120,8 @@ flowlog::JobHandle touch(const LoadedDylib &dylib, const char *name,
 
 void record_int_output(const recording::Object<int> &value) {
   const auto output = recording::external<int *>("output");
-  recording::op([](const int &value, int *&out) noexcept { *out = value; }, value,
-              output);
+  recording::op([](const int &value, int *&out) noexcept { *out = value; },
+                value, output);
 }
 
 void expect_fork_scheduling(bool fork_between) {
@@ -194,11 +205,11 @@ strobe::jit::Dylib compile_reader_pair() {
   recording::fork();
   const auto left = recording::external<int *>("left");
   recording::op([](int *const &p, int *&out) noexcept { *out = *p + 1; }, input,
-              left);
+                left);
   recording::fork();
   const auto right = recording::external<int *>("right");
   recording::op([](int *const &p, int *&out) noexcept { *out = *p + 2; }, input,
-              right);
+                right);
   return recording::end();
 }
 
@@ -324,6 +335,40 @@ TEST(FlowlogHost, TouchReplacesAndClearsPendingDependencies) {
   schedule.drain();
 }
 
+TEST(FlowlogHost, RegistersSharedExternalPrerequisiteOnlyOnce) {
+  recording::begin();
+  const auto left = recording::external<int>("left");
+  const auto right = recording::external<int>("right");
+  const auto extra = recording::external<int>("extra");
+  const auto output = recording::external<int *>("output");
+  recording::op([](const int &a, const int &b, const int &c,
+                   int *&out) noexcept { *out = a + b + c; },
+                left, right, extra, output);
+  const auto dylib = recording::end().open();
+  int observed = 0;
+  bind(dylib, "left", 10);
+  bind(dylib, "right", 20);
+  bind(dylib, "extra", 3);
+  bind(dylib, "output", &observed);
+
+  Schedule schedule;
+  const auto shared = schedule.acquire();
+  const auto distinct = schedule.acquire();
+  touch(dylib, "left", shared);
+  touch(dylib, "right", shared);
+  touch(dylib, "extra", distinct);
+  schedule.submit(dylib);
+  EXPECT_EQ(schedule.dependency_registrations(shared), 1);
+  EXPECT_EQ(schedule.dependency_registrations(distinct), 1);
+
+  schedule.complete(shared);
+  schedule.run_ready();
+  EXPECT_EQ(observed, 0);
+  schedule.complete(distinct);
+  schedule.drain();
+  EXPECT_EQ(observed, 33);
+}
+
 void expect_lazy_static(bool discard, const std::array<int, 6> &expected) {
   recording::begin();
   const auto input = recording::external<int *>("input");
@@ -384,6 +429,89 @@ TEST(FlowlogHost, RotatingAndStableLazyStaticsInitializeIndependently) {
   }
 }
 
+TEST(FlowlogHost, LaterSubmitWaitsForWritesFromLazyInitializer) {
+  recording::begin();
+  const auto state = recording::static_op([]() noexcept { return 0; });
+  recording::static_op(
+      [](int &value) noexcept {
+        value = 7;
+        return 0;
+      },
+      state);
+  recording::fork();
+  const auto snapshot = recording::clone(state);
+  const auto store = [](const int &value, int *&out) noexcept {
+    *out++ = value;
+  };
+  recording::fork();
+  recording::op(store, snapshot, recording::external<int *>("left"));
+  recording::fork();
+  recording::op(store, snapshot, recording::external<int *>("right"));
+  const auto dylib = recording::end({.pipeline_depth = 2}).open();
+  std::array<int, 2> left{}, right{};
+  bind(dylib, "left", left.data());
+  bind(dylib, "right", right.data());
+
+  Schedule schedule;
+  schedule.submit(dylib);
+  schedule.submit(dylib);
+  schedule.drain();
+  EXPECT_EQ(left, (std::array{7, 7}));
+  EXPECT_EQ(right, (std::array{7, 7}));
+}
+
+TEST(FlowlogHost, LaterWriteWaitsForEveryEarlierLazyInitializerRead) {
+  recording::begin();
+  const auto counter = recording::static_op([]() noexcept { return 0; });
+  recording::op([](int &value) noexcept { ++value; }, counter);
+  const auto store = [](const int &value, int *&out) noexcept {
+    *out++ = value;
+  };
+  const auto record_sampler = [&](const char *permit, const char *output) {
+    recording::fork();
+    const auto input = recording::external<int>(permit);
+    const auto sample = recording::static_op(
+        [](const int &value, const int &permit) noexcept {
+          return permit ? value : -1;
+        },
+        counter, input);
+    recording::fork();
+    recording::op(store, sample, recording::external<int *>(output));
+  };
+  record_sampler("left_permit", "left_samples");
+  record_sampler("right_permit", "right_samples");
+  recording::fork();
+  recording::op(store, counter, recording::external<int *>("counts"));
+  const auto program = recording::end({.pipeline_depth = 2});
+
+  for (const bool block_left : {false, true}) {
+    SCOPED_TRACE(block_left);
+    const auto dylib = program.open();
+    std::array<int, 2> left{}, right{}, counts{};
+    bind(dylib, "left_permit", 1);
+    bind(dylib, "right_permit", 1);
+    bind(dylib, "left_samples", left.data());
+    bind(dylib, "right_samples", right.data());
+    bind(dylib, "counts", counts.data());
+
+    Schedule schedule;
+    const auto gate = schedule.acquire();
+    touch(dylib, block_left ? "left_permit" : "right_permit", gate);
+    schedule.submit(dylib);
+    schedule.submit(dylib);
+    schedule.run_ready();
+    EXPECT_EQ(counts, (std::array{1, 0}));
+    EXPECT_EQ(block_left ? left : right, (std::array{0, 0}));
+    EXPECT_EQ((block_left ? right : left)[0], 1);
+
+    schedule.complete(gate);
+    schedule.drain();
+    EXPECT_EQ(counts, (std::array{1, 2}));
+    EXPECT_EQ(left, (std::array{1, 1}));
+    EXPECT_EQ(right, (std::array{1, 1}));
+  }
+}
+
 TEST(FlowlogHost, InitChainPopulatesEverySlotOfADiscardedStatic) {
   recording::begin();
   const recording::Object<int> seed = 4;
@@ -414,7 +542,7 @@ TEST(FlowlogHost, MidSubmitDiscardPreservesCurrentValueAndOrdering) {
   recording::fork();
   const auto output = recording::external<int *>("output");
   recording::op([](const int &value, int *&out) noexcept { *out++ = value; },
-              counter, output);
+                counter, output);
   const auto dylib = recording::end().open();
   constexpr std::array expected{1, 2, 3, 4, 5, 6};
   std::array<int, expected.size()> values{};
@@ -633,8 +761,8 @@ TEST(FlowlogHost, DestructorWaitsForABlockedFinalReader) {
   recording::fork();
   const auto output = recording::external<int *>("output");
   recording::op([](const TrackedObject &object,
-                 int *&out) noexcept { *out = object.log->constructions; },
-              tracked, output);
+                   int *&out) noexcept { *out = object.log->constructions; },
+                tracked, output);
   const auto dylib = recording::end().open();
   int value = -1;
   LifetimeLog log;
@@ -667,6 +795,87 @@ TEST(FlowlogHost, EmptyRecordingCanSubmitRepeatedly) {
   schedule.drain();
 }
 
+TEST(FlowlogHost, RejectsZeroPipelineDepthAndAllowsNextRecording) {
+  recording::begin();
+  record_int_output(recording::Object<int>{7});
+  EXPECT_THROW(recording::end({.pipeline_depth = 0}), std::invalid_argument);
+
+  recording::begin();
+  EXPECT_FALSE(recording::end({.pipeline_depth = 1}).bytes().empty());
+}
+
+TEST(FlowlogHost, UnloadDestroysOnlyConstructedLazyStatics) {
+  recording::begin();
+  const auto state = recording::external<LifetimeLog *>("state");
+  const auto value = recording::static_op(
+      [](LifetimeLog *const &log) noexcept { return TrackedObject{*log}; },
+      state);
+  recording::op([](const TrackedObject &value) noexcept { ++value.log->uses; },
+                value);
+  const auto program = recording::end();
+
+  for (int frames : {0, 3}) {
+    LifetimeLog log;
+    {
+      const auto dylib = program.open();
+      bind(dylib, "state", &log);
+      Schedule schedule;
+      for (int frame = 0; frame < frames; ++frame) {
+        schedule.submit(dylib);
+      }
+      schedule.drain();
+      EXPECT_EQ(log.constructions, frames > 0 ? 1 : 0);
+      EXPECT_EQ(log.uses, frames);
+      EXPECT_EQ(log.destructions, 0);
+    }
+    EXPECT_EQ(log.destructions, frames > 0 ? 1 : 0);
+  }
+}
+
+struct ShutdownTrace {
+  std::array<int, 2> order{};
+  std::size_t count = 0;
+};
+
+struct StaticLifetime {
+  ShutdownTrace *trace;
+  int id;
+
+  ~StaticLifetime() {
+    if (trace->count < trace->order.size()) {
+      trace->order[trace->count] = id;
+    }
+    ++trace->count;
+  }
+};
+
+TEST(FlowlogHost, DestroysDependentStaticBeforeItsInput) {
+  recording::begin();
+  const auto trace = recording::external<ShutdownTrace *>("trace");
+  const auto first = recording::static_op(
+      [](ShutdownTrace *const &log) noexcept { return StaticLifetime{log, 1}; },
+      trace);
+  recording::fork();
+  recording::static_op(
+      [](const StaticLifetime &input) noexcept {
+        return StaticLifetime{input.trace, input.id + 1};
+      },
+      first);
+  const auto program = recording::end();
+
+  ShutdownTrace log;
+  {
+    const auto dylib = program.open();
+    bind(dylib, "trace", &log);
+    Schedule schedule;
+    schedule.submit(dylib);
+    schedule.drain();
+    EXPECT_EQ(log.count, 0);
+  }
+  EXPECT_EQ(log.count, 2);
+  EXPECT_EQ(log.order, (std::array{2, 1}));
+}
+
 TEST(FlowlogHost, ReopeningDylibStartsWithFreshStaticState) {
   recording::begin();
   const auto counter = recording::static_op([]() noexcept { return 0; });
@@ -685,6 +894,185 @@ TEST(FlowlogHost, ReopeningDylibStartsWithFreshStaticState) {
     schedule.submit(dylib);
     schedule.drain();
     EXPECT_EQ(output, 2);
+  }
+}
+
+TEST(FlowlogHost, KeepsOverlappingRecordingsOnDifferentThreadsIsolated) {
+  recording::begin();
+  record_int_output(recording::Object<int>{11});
+
+  auto other = std::async(std::launch::async, [] {
+    recording::begin();
+    record_int_output(recording::Object<int>{22});
+    return recording::end();
+  });
+  const auto second = other.get();
+  const auto first = recording::end();
+
+  for (const auto &[program, expected] :
+       {std::pair{&first, 11}, std::pair{&second, 22}}) {
+    const auto dylib = program->open();
+    int observed = -1;
+    bind(dylib, "output", &observed);
+    Schedule schedule;
+    schedule.submit(dylib);
+    schedule.drain();
+    EXPECT_EQ(observed, expected);
+  }
+}
+
+TEST(FlowlogHost, KeepsTwoLoadedInstancesOfTheSameProgramIsolated) {
+  recording::begin();
+  const auto counter = recording::static_op([]() noexcept { return 0; });
+  recording::op([](int &value) noexcept { ++value; }, counter);
+  record_int_output(counter);
+  const auto program = recording::end();
+  const auto a = program.open();
+  const auto b = program.open();
+  int first = -1, second = -1;
+  bind(a, "output", &first);
+  bind(b, "output", &second);
+
+  Schedule first_schedule, second_schedule;
+  first_schedule.submit(a);
+  first_schedule.submit(a);
+  second_schedule.submit(b);
+  second_schedule.drain();
+  EXPECT_EQ(first, -1);
+  EXPECT_EQ(second, 1);
+  first_schedule.drain();
+  EXPECT_EQ(first, 2);
+  EXPECT_EQ(second, 1);
+}
+
+TEST(FlowlogHost, DepthOneWaitsForDestructionBeforeReconstruction) {
+  recording::begin();
+  const auto state = recording::external<LifetimeLog *>("state");
+  const auto value = recording::op(
+      [](LifetimeLog *const &log) noexcept { return TrackedObject{*log}; },
+      state);
+  recording::fork();
+  const auto left = recording::external<int *>("left");
+  recording::op([](const TrackedObject &value,
+                   int *&out) noexcept { *out = ++value.log->uses; },
+                value, left);
+  recording::fork();
+  const auto right = recording::external<int *>("right");
+  recording::op([](const TrackedObject &value,
+                   int *&out) noexcept { *out = value.log->constructions; },
+                value, right);
+  const auto dylib = recording::end({.pipeline_depth = 1}).open();
+  LifetimeLog log;
+  int first = 0, second = 0;
+  bind(dylib, "state", &log);
+  bind(dylib, "left", &first);
+  bind(dylib, "right", &second);
+
+  Schedule schedule;
+  const auto gate = schedule.acquire();
+  touch(dylib, "right", gate);
+  schedule.submit(dylib);
+  schedule.submit(dylib);
+  schedule.run_ready();
+  EXPECT_EQ(first, 1);
+  EXPECT_EQ(second, 0);
+  EXPECT_EQ(log.constructions, 1);
+  EXPECT_EQ(log.destructions, 0);
+
+  schedule.complete(gate);
+  schedule.drain();
+  EXPECT_EQ(second, 2);
+  EXPECT_EQ(log.constructions, 2);
+  EXPECT_EQ(log.destructions, 2);
+  EXPECT_EQ(log.premature_destructions, 0);
+}
+
+TEST(FlowlogHost, BlockingOneRotatingHistoryLeavesTheOtherReady) {
+  recording::begin();
+  const auto left = recording::static_op([]() noexcept { return 0; });
+  const auto left_output = recording::external<int *>("left");
+  const auto step = [](int &value, int *&out) noexcept { *out++ = ++value; };
+  recording::op(step, left, left_output);
+  recording::discard(left);
+  recording::fork();
+  const auto right = recording::static_op([]() noexcept { return 0; });
+  const auto right_output = recording::external<int *>("right");
+  recording::op(step, right, right_output);
+  recording::discard(right);
+  constexpr std::uint32_t depth = 3;
+  const auto dylib = recording::end({.pipeline_depth = depth}).open();
+  std::array<int, 7> first{}, second{};
+  bind(dylib, "left", first.data());
+  bind(dylib, "right", second.data());
+
+  Schedule schedule;
+  const auto gate = schedule.acquire();
+  touch(dylib, "left", gate);
+  for (std::size_t i = 0; i < first.size(); ++i) {
+    schedule.submit(dylib);
+  }
+  schedule.run_ready();
+  constexpr std::array expected{1, 1, 1, 2, 2, 2, 3};
+  EXPECT_EQ(first, decltype(first){});
+  EXPECT_EQ(second, expected);
+
+  schedule.complete(gate);
+  schedule.drain();
+  EXPECT_EQ(first, expected);
+}
+
+TEST(FlowlogHost, ForkedFeedbackMatchesSequentialSlotHistories) {
+  using State = std::array<std::uint32_t, 4>;
+  constexpr std::array steps{
+      std::pair{0u, 2u}, std::pair{1u, 3u}, std::pair{2u, 1u},
+      std::pair{3u, 0u}, std::pair{2u, 2u}, std::pair{0u, 1u},
+      std::pair{3u, 2u}, std::pair{1u, 1u}, std::pair{2u, 0u},
+  };
+  const auto mix = [](std::uint32_t &dst, const std::uint32_t &src) noexcept {
+    dst = (3 * dst + src + 1) % 997;
+  };
+
+  for (const std::uint32_t depth : {1u, 2u, 4u}) {
+    SCOPED_TRACE(depth);
+    recording::begin();
+    const auto zero = []() noexcept { return std::uint32_t{0}; };
+    const std::array values{
+        recording::static_op(zero), recording::static_op(zero),
+        recording::static_op(zero), recording::static_op(zero)};
+    for (const auto [dst, src] : steps) {
+      recording::fork();
+      recording::op(mix, values[dst], values[src]);
+    }
+    recording::fork();
+    const auto output = recording::external<State *>("output");
+    recording::op([](const std::uint32_t &a, const std::uint32_t &b,
+                     const std::uint32_t &c, const std::uint32_t &d,
+                     State *&out) noexcept { *out++ = State{a, b, c, d}; },
+                  values[0], values[1], values[2], values[3], output);
+    recording::discard(values[2]);
+    recording::discard(values[3]);
+    const auto dylib = recording::end({.pipeline_depth = depth}).open();
+    std::array<State, 13> actual{};
+    bind(dylib, "output", actual.data());
+
+    Schedule schedule;
+    for (std::size_t frame = 0; frame < actual.size(); ++frame) {
+      schedule.submit(dylib);
+    }
+    schedule.drain();
+
+    State expected{};
+    std::vector<std::array<std::uint32_t, 2>> rotating(depth);
+    for (std::size_t frame = 0; frame < actual.size(); ++frame) {
+      auto &slots = rotating[frame % depth];
+      expected[2] = slots[0];
+      expected[3] = slots[1];
+      for (const auto [dst, src] : steps) {
+        mix(expected[dst], expected[src]);
+      }
+      EXPECT_EQ(actual[frame], expected) << "submit " << frame;
+      slots = {expected[2], expected[3]};
+    }
   }
 }
 
@@ -787,8 +1175,8 @@ struct MoveObserved {
 TEST(FlowlogHost, ConstructsPrvalueDirectlyInResourceStorage) {
   recording::begin();
   const auto log = recording::external<MoveCount *>("log");
-  recording::op([](MoveCount *const &log) noexcept { return MoveObserved{log}; },
-                log);
+  recording::op(
+      [](MoveCount *const &log) noexcept { return MoveObserved{log}; }, log);
   const auto dylib = recording::end().open();
   MoveCount counts;
   bind(dylib, "log", &counts);
@@ -798,6 +1186,68 @@ TEST(FlowlogHost, ConstructsPrvalueDirectlyInResourceStorage) {
   schedule.drain();
   EXPECT_EQ(counts.moves, 0);
   EXPECT_EQ(counts.destructions, 1);
+}
+
+struct ConstResult {
+  int value;
+};
+
+TEST(FlowlogHost, ConstructsConstQualifiedPrvalue) {
+  recording::begin();
+  const auto object =
+      recording::op([]() noexcept -> const ConstResult { return {42}; });
+  static_assert(std::is_same_v<typename decltype(object)::runtime_type,
+                               const ConstResult>);
+  const auto value = recording::op(
+      [](const ConstResult &result) noexcept { return result.value; }, object);
+  record_int_output(value);
+  const auto dylib = recording::end().open();
+  int output = 0;
+  bind(dylib, "output", &output);
+
+  Schedule schedule;
+  schedule.submit(dylib);
+  schedule.drain();
+  EXPECT_EQ(output, 42);
+}
+
+TEST(FlowlogHost, DirectInitializesNullPointerObject) {
+  recording::begin();
+  const recording::Object<int *> ptr{nullptr};
+  const auto value = recording::op(
+      [](int *const &value) noexcept { return value == nullptr ? 42 : -1; },
+      ptr);
+  record_int_output(value);
+  const auto dylib = recording::end().open();
+  int observed = 0;
+  bind(dylib, "output", &observed);
+  Schedule schedule;
+  schedule.submit(dylib);
+  schedule.drain();
+  EXPECT_EQ(observed, 42);
+}
+
+struct IncrementOnRvalue {
+  int operator()(const int &value) && noexcept { return value + 1; }
+};
+
+struct StoreOnRvalue {
+  void operator()(const int &value, int *&out) && noexcept { *out = value; }
+};
+
+TEST(FlowlogHost, InvokesRvalueQualifiedOperation) {
+  recording::begin();
+  const recording::Object<int> input = 41;
+  const auto value = recording::op(IncrementOnRvalue{}, input);
+  const auto output = recording::external<int *>("output");
+  recording::op(StoreOnRvalue{}, value, output);
+  const auto dylib = recording::end().open();
+  int observed = 0;
+  bind(dylib, "output", &observed);
+  Schedule schedule;
+  schedule.submit(dylib);
+  schedule.drain();
+  EXPECT_EQ(observed, 42);
 }
 
 TEST(FlowlogHost, ReadsCurrentSlotValueBeforeMutation) {
@@ -846,8 +1296,8 @@ struct alignas(128) Aligned {
 TEST(FlowlogHost, PreservesOverAlignedResourceAddresses) {
   recording::begin();
   const auto input = recording::external<int>("input");
-  const auto value = recording::op(
-      [](const int &v) noexcept { return Aligned{v}; }, input);
+  const auto value =
+      recording::op([](const int &v) noexcept { return Aligned{v}; }, input);
   recording::fork();
   const auto result = recording::op(
       [](const Aligned &v) noexcept {
@@ -871,7 +1321,180 @@ TEST(FlowlogHost, PreservesOverAlignedResourceAddresses) {
   }
 }
 
+TEST(FlowlogHost, StableWriteWaitsForBothReadersFromPreviousSubmit) {
+  recording::begin();
+  const auto counter = recording::static_op([]() noexcept { return 0; });
+  const auto latest = recording::external<int *>("latest");
+  recording::op([](int &value, int *&out) noexcept { *out = ++value; }, counter,
+                latest);
+  recording::fork();
+  const auto left = recording::external<int *>("left");
+  const auto observe = [](const int &value, int *&out) noexcept {
+    *out++ = value;
+  };
+  recording::op(observe, counter, left);
+  recording::fork();
+  const auto right = recording::external<int *>("right");
+  recording::op(observe, counter, right);
+  const auto program = recording::end();
+
+  for (const char *name : {"left", "right"}) {
+    SCOPED_TRACE(name);
+    auto dylib = program.open();
+    int number = 0;
+    std::array<int, 2> left_values{}, right_values{};
+    bind(dylib, "latest", &number);
+    bind(dylib, "left", left_values.data());
+    bind(dylib, "right", right_values.data());
+    Schedule schedule;
+    const auto gate = schedule.acquire();
+    touch(dylib, name, gate);
+    schedule.submit(dylib);
+    schedule.submit(dylib);
+    schedule.run_ready();
+    EXPECT_EQ(number, 1);
+    EXPECT_EQ(left_values[0] + right_values[0], 1);
+
+    schedule.complete(gate);
+    schedule.drain();
+    EXPECT_EQ(number, 2);
+    EXPECT_EQ(left_values, (std::array{1, 2}));
+    EXPECT_EQ(right_values, (std::array{1, 2}));
+  }
+}
+
 #ifndef STROBE_FLOWLOG_TEST_REPR
+
+TEST(FlowlogStructured, InitializesLoopStaticOnTheFirstTakenIteration) {
+  flowlog::begin();
+  const auto input = flowlog::external<int *>("input");
+  const auto remaining =
+      flowlog::op([](int *const &n) noexcept { return *n; }, input);
+  const flowlog::Object<int> sum = 0;
+  flowlog::loop(remaining);
+  const auto sample =
+      flowlog::static_op([](const int &n) noexcept { return n; }, remaining);
+  flowlog::op(
+      [](int &sum, int &n, const int &sample) noexcept {
+        sum += sample;
+        --n;
+      },
+      sum, remaining, sample);
+  flowlog::end_block();
+  record_int_output(sum);
+  const auto dylib = flowlog::end().open();
+  int input_value = 0, output = -1;
+  bind(dylib, "input", &input_value);
+  bind(dylib, "output", &output);
+
+  Schedule schedule;
+  for (const auto [input, expected] :
+       {std::pair{0, 0}, std::pair{3, 9}, std::pair{2, 6}, std::pair{0, 0}}) {
+    input_value = input;
+    schedule.submit(dylib);
+    schedule.drain();
+    EXPECT_EQ(output, expected);
+  }
+}
+
+TEST(FlowlogStructured, DestroysBranchLocalsBeforeTheNextLoopIteration) {
+  flowlog::begin();
+  const auto state = flowlog::external<LifetimeLog *>("state");
+  const flowlog::Object<int> count = 4;
+  flowlog::loop(count);
+  const auto odd =
+      flowlog::op([](const int &n) noexcept { return n % 2 != 0; }, count);
+  flowlog::when(odd);
+  const auto value = flowlog::op(
+      [](LifetimeLog *const &log) noexcept { return TrackedObject{*log}; },
+      state);
+  flowlog::op([](const TrackedObject &value) noexcept { ++value.log->uses; },
+              value);
+  flowlog::otherwise();
+  flowlog::op(
+      [](LifetimeLog *&log) noexcept {
+        log->premature_destructions += log->constructions != log->destructions;
+      },
+      state);
+  flowlog::end_block();
+  flowlog::op([](int &n) noexcept { --n; }, count);
+  flowlog::end_block();
+  const auto dylib = flowlog::end({.pipeline_depth = 1}).open();
+  LifetimeLog log;
+  bind(dylib, "state", &log);
+
+  Schedule schedule;
+  schedule.submit(dylib);
+  schedule.submit(dylib);
+  schedule.drain();
+  EXPECT_EQ(log.constructions, 4);
+  EXPECT_EQ(log.uses, 4);
+  EXPECT_EQ(log.destructions, 4);
+  EXPECT_EQ(log.premature_destructions, 0);
+}
+
+TEST(FlowlogStructured, ConditionalDiscardDoesNotRotateStaticStorage) {
+  flowlog::begin();
+  const auto flag = flowlog::external<bool *>("flag");
+  const auto condition =
+      flowlog::op([](bool *const &value) noexcept { return *value; }, flag);
+  const auto counter = flowlog::static_op([]() noexcept { return 0; });
+  flowlog::op([](int &value) noexcept { ++value; }, counter);
+  record_int_output(counter);
+  flowlog::when(condition);
+  flowlog::discard(counter);
+  flowlog::end_block();
+  const auto dylib = flowlog::end({.pipeline_depth = 3}).open();
+  bool discard = false;
+  int output = 0;
+  bind(dylib, "flag", &discard);
+  bind(dylib, "output", &output);
+
+  Schedule schedule;
+  for (int expected = 1; expected <= 6; ++expected) {
+    discard = expected % 2 == 0;
+    schedule.submit(dylib);
+    schedule.drain();
+    EXPECT_EQ(output, expected);
+  }
+}
+
+TEST(FlowlogStructured, SplitsAtBothBoundariesOfNestedTaskBlock) {
+  flowlog::begin();
+  const auto write = [](int *&value) noexcept { *value = 1; };
+  const auto before = flowlog::external<int *>("before");
+  const auto inside = flowlog::external<int *>("inside");
+  const auto after = flowlog::external<int *>("after");
+  flowlog::begin_block();
+  flowlog::op(write, before);
+  flowlog::begin_block();
+  flowlog::op(write, inside);
+  flowlog::end_block();
+  flowlog::op(write, after);
+  flowlog::end_block();
+  const auto dylib = flowlog::end().open();
+  int first = 0, second = 0, third = 0;
+  bind(dylib, "before", &first);
+  bind(dylib, "inside", &second);
+  bind(dylib, "after", &third);
+
+  Schedule schedule;
+  const auto first_gate = schedule.acquire();
+  const auto second_gate = schedule.acquire();
+  touch(dylib, "before", first_gate);
+  touch(dylib, "inside", second_gate);
+  schedule.submit(dylib);
+  schedule.run_ready();
+  EXPECT_EQ((std::array{first, second, third}), (std::array{0, 0, 1}));
+
+  schedule.complete(second_gate);
+  schedule.run_ready();
+  EXPECT_EQ((std::array{first, second, third}), (std::array{0, 1, 1}));
+
+  schedule.complete(first_gate);
+  schedule.drain();
+  EXPECT_EQ((std::array{first, second, third}), (std::array{1, 1, 1}));
+}
 
 TEST(FlowlogStructured, ExecutesNestedLoopAndBranch) {
   flowlog::begin();
@@ -945,7 +1568,9 @@ TEST(FlowlogStructured, DestroysEachLoopIterationBeforeReconstruction) {
 TEST(FlowlogStructured, SkippedLazyConstructionLeavesNoLiveObject) {
   flowlog::begin();
   const auto state = flowlog::external<LifetimeLog *>("state");
-  const auto flag = flowlog::external<bool>("flag");
+  const auto input = flowlog::external<bool *>("flag");
+  const auto flag =
+      flowlog::op([](bool *const &value) noexcept { return *value; }, input);
   flowlog::when(flag);
   const auto value = flowlog::static_op(
       [](LifetimeLog *const &log) noexcept { return TrackedObject{*log}; },
@@ -959,23 +1584,29 @@ TEST(FlowlogStructured, SkippedLazyConstructionLeavesNoLiveObject) {
   flowlog::end_block();
   const auto program = flowlog::end();
 
-  const auto run = [&](bool take_branch) {
+  const auto run = [&](std::initializer_list<bool> branches,
+                       int expected_constructions, int expected_uses) {
     LifetimeLog log;
+    bool flag = false;
     {
       const auto dylib = program.open();
       bind(dylib, "state", &log);
-      bind(dylib, "flag", take_branch);
+      bind(dylib, "flag", &flag);
       Schedule schedule;
-      schedule.submit(dylib);
-      schedule.drain();
-      EXPECT_EQ(log.constructions, take_branch ? 1 : 0);
-      EXPECT_EQ(log.uses, take_branch ? 1 : 0);
+      for (bool take_branch : branches) {
+        flag = take_branch;
+        schedule.submit(dylib);
+        schedule.drain();
+      }
+      EXPECT_EQ(log.constructions, expected_constructions);
+      EXPECT_EQ(log.uses, expected_uses);
       EXPECT_EQ(log.destructions, 0);
     }
-    EXPECT_EQ(log.destructions, take_branch ? 1 : 0);
+    EXPECT_EQ(log.destructions, expected_constructions);
   };
-  run(false);
-  run(true);
+  run({false, false}, 0, 0);
+  run({false, true, false, true}, 1, 2);
+  run({false, true, true, true}, 2, 3);
 }
 
 TEST(FlowlogStructured, RejectsUnclosedRegionAndAllowsNextRecording) {
@@ -984,6 +1615,25 @@ TEST(FlowlogStructured, RejectsUnclosedRegionAndAllowsNextRecording) {
   flowlog::when(flag);
   EXPECT_THROW(flowlog::end(), std::invalid_argument);
 
+  flowlog::begin();
+  EXPECT_FALSE(flowlog::end().bytes().empty());
+}
+
+TEST(FlowlogStructured, RejectsMisplacedRegionTokens) {
+  const auto orphan_else = [] { flowlog::otherwise(); };
+  const auto orphan_end = [] { flowlog::end_block(); };
+  const auto repeated_else = [] {
+    const flowlog::Object<bool> flag = true;
+    flowlog::when(flag);
+    flowlog::otherwise();
+    flowlog::otherwise();
+    flowlog::end_block();
+  };
+  for (const auto invalid : {+orphan_else, +orphan_end, +repeated_else}) {
+    flowlog::begin();
+    invalid();
+    EXPECT_THROW(flowlog::end(), std::invalid_argument);
+  }
   flowlog::begin();
   EXPECT_FALSE(flowlog::end().bytes().empty());
 }
@@ -1004,6 +1654,30 @@ TEST(FlowlogHost, SupportsCapturedLiteralsAndVoidPointerObjects) {
   schedule.submit(dylib);
   schedule.drain();
   EXPECT_EQ(output_value, 42);
+}
+
+struct MoveOnlyCapture {
+  int value;
+  explicit MoveOnlyCapture(int value) : value(value) {}
+  MoveOnlyCapture(const MoveOnlyCapture &) = delete;
+  MoveOnlyCapture(MoveOnlyCapture &&) = default;
+};
+
+TEST(FlowlogHost, SupportsTriviallyCopyableMoveOnlyLambdaCapture) {
+  flowlog::begin();
+  auto lambda = [capture = MoveOnlyCapture{42}]() noexcept {
+    return capture.value;
+  };
+  static_assert(std::is_trivially_copyable_v<decltype(lambda)>);
+  const auto value = flowlog::op(std::move(lambda));
+  record_int_output(value);
+  const auto dylib = flowlog::end().open();
+  int result = 0;
+  bind(dylib, "output", &result);
+  Schedule schedule;
+  schedule.submit(dylib);
+  schedule.drain();
+  EXPECT_EQ(result, 42);
 }
 
 #endif

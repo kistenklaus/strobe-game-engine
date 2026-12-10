@@ -1,5 +1,6 @@
 #include "strobe/flowlog/compiler/codegen.hpp"
 #include "strobe/flowlog/abi.hpp"
+#include "strobe/flowlog/compiler/submit_dependencies.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -11,6 +12,8 @@
 
 namespace strobe::flowlog::compiler {
 namespace {
+
+using detail::AddDependenciesCall;
 
 struct BindCall {
   const BindInfo *info;
@@ -29,12 +32,6 @@ struct TouchCall {
 struct AcquireCall {
   const SubmitInfo *runtime;
   JobHandle *result;
-};
-
-struct DependencyCall {
-  const SubmitInfo *runtime;
-  const JobHandle *job;
-  const JobHandle *prerequisite;
 };
 
 struct SubmitCall {
@@ -85,13 +82,7 @@ struct Builtins {
     *call.result = call.runtime->acquire(call.runtime->scheduler);
   });
 
-  jit::FnCapture add_dependency = jit::capture([](void *argument) noexcept {
-    const auto &call = *static_cast<DependencyCall *>(argument);
-    if (*call.prerequisite != no_job) {
-      call.runtime->add_dependency(call.runtime->scheduler, *call.job,
-                                   *call.prerequisite);
-    }
-  });
+  jit::FnCapture add_dependencies = detail::capture_add_dependencies();
 
   jit::FnCapture submit = jit::capture([](void *argument) noexcept {
     const auto &call = *static_cast<SubmitCall *>(argument);
@@ -135,18 +126,18 @@ public:
     Vector<jit::Function> jobs;
     jobs.reserve(m_sir.jobs.size());
     for (const auto &job : m_sir.jobs) {
-      jobs.push_back(define_body(fmt::format("job_{}", job.index),
-                                job.invocations));
+      jobs.push_back(
+          define_body(fmt::format("job_{}", job.index), job.invocations));
     }
 
-    m_module.on_load(m_module.def(
-        "init", jit::Linkage::Internal,
-        [&](jit::BodyBuilder &body, jit::Pointer) {
-          for (std::size_t i = 0; i < m_sir.submits.size(); ++i) {
-            body.store(handle(i), no_job);
-          }
-          emit_body(body, m_sir.init.invocations);
-        }));
+    m_module.on_load(m_module.def("init", jit::Linkage::Internal,
+                                  [&](jit::BodyBuilder &body, jit::Pointer) {
+                                    for (std::size_t i = 0;
+                                         i < m_sir.submits.size(); ++i) {
+                                      body.store(handle(i), no_job);
+                                    }
+                                    emit_body(body, m_sir.init.invocations);
+                                  }));
     m_module.on_unload(define_body("shutdown", m_sir.shutdown.invocations));
 
     define_bind();
@@ -199,7 +190,8 @@ private:
         address = resource(*id);
       } else {
         const auto bytes = std::get<const ast::Literal *>(argument)->data();
-        address = m_module.constant(bytes.data(), bytes.size(), alignof(std::byte));
+        address =
+            m_module.constant(bytes.data(), bytes.size(), alignof(std::byte));
       }
       body.store(argv + i * sizeof(void *), address);
     }
@@ -207,23 +199,25 @@ private:
   }
 
   void emit_guarded(jit::BodyBuilder &body, SIR::invocation_id invocation,
-                    jit::FnCapture fn, jit::Pointer argument,
-                    std::size_t guard, bool constructed) {
+                    jit::FnCapture fn, jit::Pointer argument, std::size_t guard,
+                    bool constructed) {
     const auto call = body.alloca(sizeof(GuardedCall), alignof(GuardedCall));
     body.store(call + offsetof(GuardedCall, flag), m_storage + guard);
     body.store(call + offsetof(GuardedCall, argument), argument);
-    body.store(call + offsetof(GuardedCall, entry), define_thunk(invocation, fn));
+    body.store(call + offsetof(GuardedCall, entry),
+               define_thunk(invocation, fn));
     body.store(call + offsetof(GuardedCall, constructed), constructed);
     body.call(m_builtin.guarded, call);
   }
 
-  void emit(jit::BodyBuilder &body, SIR::invocation_id id, const SIR::Call &op) {
+  void emit(jit::BodyBuilder &body, SIR::invocation_id id,
+            const SIR::Call &op) {
     if (!op.fn) {
       return;
     }
     const auto argv = emit_arguments(body, op.arguments);
-    const auto guard = op.result ? m_memory.guard_offsets[*op.result]
-                                 : std::nullopt;
+    const auto guard =
+        op.result ? m_memory.guard_offsets[*op.result] : std::nullopt;
     if (op.lazy) {
       assert(guard);
       emit_guarded(body, id, *op.fn, argv, *guard, false);
@@ -273,12 +267,14 @@ private:
     if (op.else_ops.empty()) {
       body.store(otherwise, static_cast<JobEntry>(nullptr));
     } else {
-      body.store(otherwise, define_body(fmt::format("else_{}", id), op.else_ops));
+      body.store(otherwise,
+                 define_body(fmt::format("else_{}", id), op.else_ops));
     }
     body.call(m_builtin.branch, call);
   }
 
-  void emit(jit::BodyBuilder &body, SIR::invocation_id id, const SIR::Loop &op) {
+  void emit(jit::BodyBuilder &body, SIR::invocation_id id,
+            const SIR::Loop &op) {
     const auto value = body.alloca(sizeof(bool), alignof(bool));
     const auto args = condition_arguments(body, value, op.condition);
     const auto call = body.alloca(sizeof(LoopCall), alignof(LoopCall));
@@ -318,7 +314,8 @@ private:
       body.store(call + offsetof(TouchCall, matched), false);
       for (const auto &external : m_sir.externals) {
         body.store(call + offsetof(TouchCall, name), external_name(external));
-        body.store(call + offsetof(TouchCall, slot), handle(external.handle_slot));
+        body.store(call + offsetof(TouchCall, slot),
+                   handle(external.handle_slot));
         body.call(m_builtin.touch, call);
       }
     });
@@ -334,17 +331,29 @@ private:
     const auto next = entry.index + 1 == m_sir.entries.size()
                           ? m_sir.cycle_start
                           : entry.index + 1;
+    std::size_t max_dependencies = 0;
+    for (const auto slot : entry.nodes) {
+      max_dependencies =
+          std::max(max_dependencies, m_sir.submits[slot].dependencies.size());
+    }
     return m_module.def(
         fmt::format("entry_{}", entry.index), jit::Linkage::Internal,
         [&](jit::BodyBuilder &body, jit::Pointer runtime) {
-          const auto handles = body.alloca(entry.nodes.size() * sizeof(JobHandle),
-                                           alignof(JobHandle));
-          const auto acquire = body.alloca(sizeof(AcquireCall), alignof(AcquireCall));
-          const auto dependency =
-              body.alloca(sizeof(DependencyCall), alignof(DependencyCall));
-          const auto submit = body.alloca(sizeof(SubmitCall), alignof(SubmitCall));
+          const auto handles = body.alloca(
+              entry.nodes.size() * sizeof(JobHandle), alignof(JobHandle));
+          const auto acquire =
+              body.alloca(sizeof(AcquireCall), alignof(AcquireCall));
+          const auto dependency = body.alloca(sizeof(AddDependenciesCall),
+                                              alignof(AddDependenciesCall));
+          const auto prerequisites = body.alloca(
+              max_dependencies * sizeof(JobHandle), alignof(JobHandle));
+          const auto submit =
+              body.alloca(sizeof(SubmitCall), alignof(SubmitCall));
           body.store(acquire + offsetof(AcquireCall, runtime), runtime);
-          body.store(dependency + offsetof(DependencyCall, runtime), runtime);
+          body.store(dependency + offsetof(AddDependenciesCall, runtime),
+                     runtime);
+          body.store(dependency + offsetof(AddDependenciesCall, prerequisites),
+                     prerequisites);
           body.store(submit + offsetof(SubmitCall, runtime), runtime);
 
           for (std::size_t i = 0; i < entry.nodes.size(); ++i) {
@@ -353,7 +362,7 @@ private:
             body.store(acquire + offsetof(AcquireCall, result), current);
             body.call(m_builtin.acquire, acquire);
 
-            body.store(dependency + offsetof(DependencyCall, job), current);
+            std::size_t count = 0;
             for (const auto &[slot, source] : submission.dependencies) {
               auto prerequisite = handle(slot);
               if (source == SIR::DependencySource::CurrentSubmit) {
@@ -361,15 +370,23 @@ private:
                 const auto end = first + i;
                 const auto predecessor = std::lower_bound(first, end, slot);
                 assert(predecessor != end && *predecessor == slot);
-                prerequisite = handles + (predecessor - first) * sizeof(JobHandle);
+                prerequisite =
+                    handles + (predecessor - first) * sizeof(JobHandle);
               }
-              body.store(dependency + offsetof(DependencyCall, prerequisite),
-                         prerequisite);
-              body.call(m_builtin.add_dependency, dependency);
+              body.copy<JobHandle>(prerequisites + count++ * sizeof(JobHandle),
+                                   prerequisite);
+            }
+            if (count != 0) {
+              body.store(dependency + offsetof(AddDependenciesCall, job),
+                         current);
+              body.store(dependency + offsetof(AddDependenciesCall, count),
+                         count);
+              body.call(m_builtin.add_dependencies, dependency);
             }
 
             body.store(submit + offsetof(SubmitCall, job), current);
-            body.store(submit + offsetof(SubmitCall, entry), jobs[*submission.job]);
+            body.store(submit + offsetof(SubmitCall, entry),
+                       jobs[*submission.job]);
             body.call(m_builtin.submit, submit);
           }
 
@@ -378,7 +395,8 @@ private:
           for (std::size_t i = 0; i < entry.nodes.size(); ++i) {
             const auto &submission = m_sir.submits[entry.nodes[i]];
             for (auto slot : submission.publish_slots) {
-              body.copy<JobHandle>(handle(slot), handles + i * sizeof(JobHandle));
+              body.copy<JobHandle>(handle(slot),
+                                   handles + i * sizeof(JobHandle));
             }
           }
           body.store(m_storage + m_memory.entry_offset, next);
@@ -395,6 +413,7 @@ private:
 } // namespace
 
 jit::Module codegen(const SIR &sir, const MemoryPlan &memory) {
+  ZoneScopedN("flowlog::codegen");
   return Codegen(sir, memory).build();
 }
 

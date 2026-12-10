@@ -121,9 +121,9 @@ reference rvalue_ref(location loc) noexcept {
                                          ast::Access::Constructs});
 }
 
-std::pair<instruction, location>
-emit(jit::FnCapture fn, span<const reference> arguments,
-     std::string_view dname) noexcept {
+std::pair<instruction, location> emit(jit::FnCapture fn,
+                                      span<const reference> arguments,
+                                      std::string_view dname) noexcept {
   Vector<ast::Reference> operands;
   operands.reserve(arguments.size());
   ast::Location *result = nullptr;
@@ -170,6 +170,7 @@ void loop(location condition) {
 }
 
 jit::Dylib end_frame(std::uint32_t pipeline_depth) {
+  ZoneScopedN("flowlog::frontend::end_frame");
   auto dsl = std::move(context().dsl);
   current_context.reset();
   return compiler::compile(std::move(dsl), pipeline_depth);

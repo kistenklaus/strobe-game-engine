@@ -95,7 +95,8 @@ Effects summarize_instruction(const ast::Instruction &operation) {
     const auto first = from_access(access);
     // Explicit static constructors supply the initial value and run once per
     // resource. A later submit can see the value left by a repeating writer.
-    const bool discards = !constructs_static && (access & Access::Discards) != 0u;
+    const bool discards =
+        !constructs_static && (access & Access::Discards) != 0u;
     result.insert(index,
                   Effect{first, constructs_static ? Flow{} : first,
                          !constructs_static && !discards, discards, discards});
@@ -105,8 +106,7 @@ Effects summarize_instruction(const ast::Instruction &operation) {
 
 Effect alternative(Effect a, Effect b) {
   return {alternative(a.first, b.first), alternative(a.repeat, b.repeat),
-          a.accesses || b.accesses,
-          a.discards_at_start && b.discards_at_start,
+          a.accesses || b.accesses, a.discards_at_start && b.discards_at_start,
           a.discards_at_end && b.discards_at_end};
 }
 
@@ -246,6 +246,7 @@ void add_inter_submit_edges(Vector<DIR::InterSubmitDependency> &edges,
 } // namespace
 
 DIR analyze_dependencies(OIR oir) {
+  ZoneScopedN("flowlog::analyze_dependencies");
   Builder graph;
   Vector<Vector<Use>> accesses(oir.locations.size(), Vector<Use>{});
   for (std::uint32_t segment = 0; segment < oir.segments.size(); ++segment) {
