@@ -3,7 +3,8 @@
 #include "strobe/flowlog/flowlog.hpp"
 #include "strobe/flowlog/lang/boolean.hpp"
 #include "strobe/flowlog/lang/inttypes.hpp"
-#include "strobe/flowlog/lang/vector.hpp"
+#include "strobe/flowlog/rhi/device.hpp"
+#include "strobe/flowlog/rhi/buffer.hpp"
 #include "strobe/flowlog/object.hpp"
 #include "strobe/jit/dylib.hpp"
 #include <atomic>
@@ -79,8 +80,8 @@ int main() {
   flowlog::uint32_t sum =
       flowlog::static_op([](uint32_t *const &x) { return *x; }, out);
 
-  flowlog::uint32_t tmp = flowlog::op(
-      [](const uint32_t &sum, uint32_t *&) { return sum; }, sum, out);
+  // flowlog::uint32_t tmp = flowlog::op(
+  //     [](const uint32_t &sum, uint32_t *&) { return sum; }, sum, out);
 
   for (uint32_t j = 0; j < 16; ++j) {
     flowlog::begin_block();
@@ -91,10 +92,8 @@ int main() {
     }
     flowlog::end_block();
 
-    tmp += x;
+    sum += x;
   }
-
-  sum = tmp;
 
   flowlog::named_op(
       "print",
@@ -109,25 +108,20 @@ int main() {
       out, sum);
 
   flowlog::discard(static_cast<flowlog::Object<uint32_t>>(sum));
-  // TODO: Investigate if there is a good reason why sum is double buffered.
-  // I understand that's how the current compiler pass works, but
-  // in principle double buffering sum, doesn't increase the amount of
-  // parallism. So why double buffer it. Imagine sum would be a large object
-  // with something like sizeof(sum) > 1Mb, it would seem like a horrible idea
-  // to double buffer it.
+  // The output dependency lets sum and tmp share one slot across submits.
+  // The independent x producers can overlap across submits, so their slots
+  // still rotate.
   //
-  // NOTE:
-  // The real reason why we should fix this is that later it might not be a
-  // buffer and instead if might be a VkImage or a VkBuffer,
-  // double buffering those objects without improving parallism seems like a bad
-  // idea.
-  // NOTE of NOTE: the device synchronization will be a seperate problem by itself 
-  // and later the user provided device synchronization primitives like submit, fence waits, semaphores, 
-  // command buffer recordings and device resource accesses, will imply their own dependencies which would then induce 
-  // double buffering by, providing the compiler with knowlege how the resolve those dependencies, 
-  // likely the collision between host and device synchronization will be submits and fence waits.
-  // Command buffer recording, semaphores imply a device order and fence wait and submit connect the device order to 
-  // the host execution order (basically what the vulkan memory model (vmm) describes).
+  // NOTE of NOTE: the device synchronization will be a seperate problem by
+  // itself and later the user provided device synchronization primitives like
+  // submit, fence waits, semaphores, command buffer recordings and device
+  // resource accesses, will imply their own dependencies which would then
+  // induce double buffering by, providing the compiler with knowlege how the
+  // resolve those dependencies, likely the collision between host and device
+  // synchronization will be submits and fence waits. Command buffer recording,
+  // semaphores imply a device order and fence wait and submit connect the
+  // device order to the host execution order (basically what the vulkan memory
+  // model (vmm) describes).
 
   auto dylib = flowlog::end();
 

@@ -36,6 +36,7 @@ target_link_libraries(strobe-flowlog
 strobe_link_jit(strobe-flowlog PUBLIC)
 
 add_subdirectory(lang)
+add_subdirectory(rhi)
 
 # add_subdirectory(sandbox/stuff/sandbox)
 add_subdirectory(sandbox)

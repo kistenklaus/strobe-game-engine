@@ -27,7 +27,7 @@ public:
     return *this;
   }
 
-  operator Object<runtime_type>() noexcept { return m_object; }
+  explicit operator Object<runtime_type>() noexcept { return m_object; }
 
   frontend::location _location() const noexcept { return m_object._location(); }
 

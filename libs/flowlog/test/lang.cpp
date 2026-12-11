@@ -108,22 +108,30 @@ TEST(FlowlogLang, PreservesStaticCounterAcrossSubmits) {
   expect_outputs(flowlog::end(), {1, 2, 3, 4, 5, 6});
 }
 
-TEST(FlowlogLang, ReusesEachStaticCounterSlotAfterDiscard) {
+TEST(FlowlogLang, ReusesOneDiscardedStaticSlotWhenSubmitsAreOrdered) {
   flowlog::begin();
   auto x = flowlog::static_op([]() noexcept { return 0; });
   record_increment_and_output(x);
   flowlog::discard(x);
 
-  expect_outputs(flowlog::end(), {1, 1, 2, 2, 3, 3});
+  expect_outputs(flowlog::end(), {1, 2, 3, 4, 5, 6});
 }
 
-TEST(FlowlogLang, UsesConfiguredPipelineDepth) {
+TEST(FlowlogLang, UsesConfiguredPipelineDepthForOverlappingJobs) {
   flowlog::begin();
   auto x = flowlog::static_op([]() noexcept { return 0; });
-  record_increment_and_output(x);
+  flowlog::op([](int &value) noexcept { ++value; }, x);
+  flowlog::fork();
+  flowlog::Object<int> bias = 0;
+  flowlog::op([](int &value) noexcept { value += 2; }, bias);
+  flowlog::fork();
+  const auto sum = flowlog::op(
+      [](const int &value, const int &bias) noexcept { return value + bias; }, x,
+      bias);
+  record_output(sum);
   flowlog::discard(x);
 
-  expect_outputs(flowlog::end({.pipeline_depth = 3}), {1, 1, 1, 2, 2, 2});
+  expect_outputs(flowlog::end({.pipeline_depth = 3}), {3, 3, 3, 4, 4, 4});
 }
 
 TEST(FlowlogLang, ConvertsArgumentsToParameterObjects) {
@@ -439,7 +447,7 @@ TEST(FlowlogLang, SerializedDylibPreservesMultishotExecution) {
 
   const auto restored = strobe::jit::Dylib::load(path);
   EXPECT_TRUE(std::ranges::equal(program.bytes(), restored.bytes()));
-  expect_outputs(restored, {6, 6, 6, 7, 7, 7});
+  expect_outputs(restored, {6, 7, 8, 9, 10, 11});
 }
 
 } // namespace

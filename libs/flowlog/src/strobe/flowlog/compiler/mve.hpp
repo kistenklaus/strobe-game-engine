@@ -27,12 +27,14 @@ public:
   ModuleVariableExpansion(const TIR &tir, std::uint32_t pipeline_depth)
       : m_tir(tir), m_pipeline_depth(pipeline_depth),
         m_slots(tir.locations.size(), Vector<ResourceId>{}),
+        m_rotating_locations(tir.locations.size()),
         m_stable_jobs(tir.submit.nodeCount(), std::nullopt) {}
 
   SIR build() {
     build_externals();
     build_entry(0);
-    if (m_has_rotating_slots) {
+    plan_rotation(m_sir.entries.front());
+    if (m_rotating_locations.any()) {
       for (SIR::entry_id i = 1; i < m_pipeline_depth; ++i) {
         build_entry(i);
       }
@@ -54,7 +56,7 @@ private:
     values.resize(values.size() - duplicates.size());
   }
 
-  static bool rotates(const LIR::Location &location) {
+  static bool can_rotate(const LIR::Location &location) {
     return location.storage == Storage::Auto ||
            (location.storage == Storage::Static &&
             location.discarded_at_boundary);
@@ -171,13 +173,11 @@ private:
       return *stable_job;
     }
 
-    bool rotating = false;
     SIR::Job job{.index = static_cast<SIR::job_id>(m_sir.jobs.size())};
     const auto resolve = [&](const ast::Location &location) {
       const auto index = location.index();
-      const bool rotating_slot = rotates(m_tir.locations[index]);
-      rotating |= rotating_slot;
-      const auto resource = require_slot(index, rotating_slot ? entry : 0);
+      const auto resource =
+          require_slot(index, m_rotating_locations[index] ? entry : 0);
       job.accesses.push_back(resource);
       return resource;
     };
@@ -188,10 +188,6 @@ private:
     sort_unique(lazy_accesses);
 
     const auto index = job.index;
-    if (!rotating) {
-      stable_job = index;
-    }
-    m_has_rotating_slots |= rotating;
     m_sir.jobs.push_back(std::move(job));
     m_lazy_accesses.push_back(std::move(lazy_accesses));
     return index;
@@ -231,7 +227,7 @@ private:
 
   // Slot IDs for an entry's tasks are consecutive, in task NodeId order.
   Vector<SlotId> frontier(const SIR::Entry &entry, span<const SlotId> users,
-                          bool first) const {
+                         bool first) const {
     if (users.size() <= 1) {
       return Vector<SlotId>(users);
     }
@@ -266,6 +262,90 @@ private:
     return result;
   }
 
+  BitVector<> reachable_in_next_submit(std::size_t source) const {
+    const auto &graph = m_tir.submit;
+    BitVector<> current(graph.nodeCount());
+    BitVector<> next(graph.nodeCount());
+    current.set(source);
+
+    // Same-submit edges go forward in NodeId order. An inter-submit edge
+    // advances to the second copy of the graph.
+    for (std::size_t i = source; i < graph.nodeCount(); ++i) {
+      if (current[i]) {
+        for (const auto edge : graph.outgoing(NodeId{i})) {
+          auto &reachable =
+              graph.get(edge).kind() == LIR::DependencyKind::SameSubmit
+                  ? current
+                  : next;
+          reachable.set(*graph.dst(edge));
+        }
+      }
+    }
+    for (std::size_t i = 0; i < graph.nodeCount(); ++i) {
+      if (next[i]) {
+        for (const auto edge : graph.outgoing(NodeId{i})) {
+          if (graph.get(edge).kind() == LIR::DependencyKind::SameSubmit) {
+            next.set(*graph.dst(edge));
+          }
+        }
+      }
+    }
+    return next;
+  }
+
+  void plan_rotation(const SIR::Entry &entry) {
+    if (entry.nodes.empty()) {
+      return;
+    }
+    // Entry zero uses slot zero for every location, so its physical resource
+    // accesses also describe the users of each logical location.
+    const auto users = collect_users(entry);
+    const auto base = entry.nodes.front();
+    const auto &graph = m_tir.submit;
+    bool can_share_slots = false;
+    if (m_pipeline_depth > 1) {
+      for (std::size_t i = 0; i < graph.edgeCount(); ++i) {
+        if (graph.get(EdgeId{i}).kind() == LIR::DependencyKind::InterSubmit) {
+          can_share_slots = true;
+          break;
+        }
+      }
+    }
+
+    const auto reuse_needs_dependencies = [&](span<const SlotId> accesses) {
+      if (!can_share_slots) {
+        return true;
+      }
+      const auto first = frontier(entry, accesses, true);
+      const auto last = frontier(entry, accesses, false);
+      return std::ranges::any_of(last, [&](SlotId slot) {
+        const auto reachable = reachable_in_next_submit(slot - base);
+        return std::ranges::any_of(first, [&](SlotId target) {
+          return !reachable[target - base];
+        });
+      });
+    };
+
+    for (const auto &resource : m_sir.resources) {
+      const auto &accesses = users[resource.index].all;
+      if (can_rotate(resource.location) && !accesses.empty() &&
+          reuse_needs_dependencies(accesses)) {
+        const auto location = resource.location.declaration.location->index();
+        m_rotating_locations.set(location);
+      }
+    }
+
+    for (const auto slot : entry.nodes) {
+      const auto job = *m_sir.submits[slot].job;
+      if (std::ranges::none_of(m_sir.jobs[job].accesses, [&](ResourceId resource) {
+            const auto &location = m_sir.resources[resource].location;
+            return m_rotating_locations[location.declaration.location->index()];
+          })) {
+        m_stable_jobs[slot - base] = job;
+      }
+    }
+  }
+
   void build_submit_dependencies() {
     const auto &graph = m_tir.submit;
     const SIR::Entry *previous = &m_sir.entries.back();
@@ -285,7 +365,8 @@ private:
       for (const auto &resource : m_sir.resources) {
         const auto &current = users[resource.index];
         const auto &prior = previous_users[resource.index];
-        if (!current.all.empty() && rotates(resource.location)) {
+        const auto location = resource.location.declaration.location->index();
+        if (!current.all.empty() && m_rotating_locations[location]) {
           // A rotating resource next appears when this entry is reused.
           add_dependencies(frontier(entry, current.all, false),
                            frontier(entry, current.all, true), Source::Stored);
@@ -386,10 +467,10 @@ private:
   std::uint32_t m_pipeline_depth;
   SIR m_sir;
   Vector<Vector<ResourceId>> m_slots;
+  BitVector<> m_rotating_locations;
   Vector<std::optional<SIR::job_id>> m_stable_jobs;
   Vector<Vector<ResourceId>> m_lazy_accesses;
   std::optional<SIR::job_id> m_join_job;
-  bool m_has_rotating_slots = false;
 };
 
 } // namespace detail

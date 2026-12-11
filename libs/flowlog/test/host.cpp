@@ -22,8 +22,10 @@ namespace {
 
 #ifdef STROBE_FLOWLOG_TEST_REPR
 namespace recording = strobe::flowlog::repr;
+constexpr bool prunes_redundant_slots = false;
 #else
 namespace recording = strobe::flowlog;
+constexpr bool prunes_redundant_slots = true;
 #endif
 namespace flowlog = strobe::flowlog;
 using strobe::jit::LoadedDylib;
@@ -398,10 +400,13 @@ TEST(FlowlogHost, LazyStaticKeepsItsFirstInput) {
 }
 
 TEST(FlowlogHost, DiscardedLazyStaticInitializesEachSlotOnce) {
-  expect_lazy_static(true, {10, 11, 10, 11, 10, 11});
+  constexpr std::array expected = prunes_redundant_slots
+                                      ? std::array{10, 10, 10, 10, 10, 10}
+                                      : std::array{10, 11, 10, 11, 10, 11};
+  expect_lazy_static(true, expected);
 }
 
-TEST(FlowlogHost, RotatingAndStableLazyStaticsInitializeIndependently) {
+TEST(FlowlogHost, DiscardedAndStableLazyStaticsInitializeIndependently) {
   recording::begin();
   const auto input = recording::external<int *>("input");
   const auto rotating =
@@ -420,7 +425,9 @@ TEST(FlowlogHost, RotatingAndStableLazyStaticsInitializeIndependently) {
   bind(dylib, "output", &output);
 
   Schedule schedule;
-  constexpr std::array expected{1010, 1110, 1010, 1110, 1010, 1110};
+  constexpr std::array expected =
+      prunes_redundant_slots ? std::array{1010, 1010, 1010, 1010, 1010, 1010}
+                             : std::array{1010, 1110, 1010, 1110, 1010, 1110};
   for (std::size_t i = 0; i < expected.size(); ++i) {
     input_value = 10 + static_cast<int>(i);
     schedule.submit(dylib);
@@ -527,10 +534,13 @@ TEST(FlowlogHost, InitChainPopulatesEverySlotOfADiscardedStatic) {
   bind(dylib, "output", &output);
 
   Schedule schedule;
-  for (int expected : {10, 10, 10, 11, 11, 11, 12}) {
+  constexpr std::array expected = prunes_redundant_slots
+                                      ? std::array{10, 11, 12, 13, 14, 15, 16}
+                                      : std::array{10, 10, 10, 11, 11, 11, 12};
+  for (int value : expected) {
     schedule.submit(dylib);
     schedule.drain();
-    EXPECT_EQ(output, expected);
+    EXPECT_EQ(output, value);
   }
 }
 
@@ -987,7 +997,7 @@ TEST(FlowlogHost, DepthOneWaitsForDestructionBeforeReconstruction) {
   EXPECT_EQ(log.premature_destructions, 0);
 }
 
-TEST(FlowlogHost, BlockingOneRotatingHistoryLeavesTheOtherReady) {
+TEST(FlowlogHost, BlockingOneDiscardedHistoryLeavesTheOtherReady) {
   recording::begin();
   const auto left = recording::static_op([]() noexcept { return 0; });
   const auto left_output = recording::external<int *>("left");
@@ -1012,7 +1022,9 @@ TEST(FlowlogHost, BlockingOneRotatingHistoryLeavesTheOtherReady) {
     schedule.submit(dylib);
   }
   schedule.run_ready();
-  constexpr std::array expected{1, 1, 1, 2, 2, 2, 3};
+  constexpr std::array expected = prunes_redundant_slots
+                                      ? std::array{1, 2, 3, 4, 5, 6, 7}
+                                      : std::array{1, 1, 1, 2, 2, 2, 3};
   EXPECT_EQ(first, decltype(first){});
   EXPECT_EQ(second, expected);
 
@@ -1062,9 +1074,12 @@ TEST(FlowlogHost, ForkedFeedbackMatchesSequentialSlotHistories) {
     schedule.drain();
 
     State expected{};
-    std::vector<std::array<std::uint32_t, 2>> rotating(depth);
+    // The carried values already order the last users before the next submit.
+    std::vector<std::array<std::uint32_t, 2>> rotating(prunes_redundant_slots
+                                                          ? 1
+                                                          : depth);
     for (std::size_t frame = 0; frame < actual.size(); ++frame) {
-      auto &slots = rotating[frame % depth];
+      auto &slots = rotating[frame % rotating.size()];
       expected[2] = slots[0];
       expected[3] = slots[1];
       for (const auto [dst, src] : steps) {
@@ -1262,14 +1277,17 @@ TEST(FlowlogHost, ReadsCurrentSlotValueBeforeMutation) {
   bind(dylib, "output", &output);
 
   Schedule schedule;
-  for (int expected : {0, 0, 1, 1, 2, 2}) {
+  constexpr std::array expected = prunes_redundant_slots
+                                      ? std::array{0, 1, 2, 3, 4, 5}
+                                      : std::array{0, 0, 1, 1, 2, 2};
+  for (int value : expected) {
     schedule.submit(dylib);
     schedule.drain();
-    EXPECT_EQ(output, expected);
+    EXPECT_EQ(output, value);
   }
 }
 
-TEST(FlowlogHost, RotatingInitializerReadsStateOnEachSlotsFirstSubmit) {
+TEST(FlowlogHost, DiscardedInitializerReadsStateOnEachSlotsFirstSubmit) {
   recording::begin();
   const auto counter = recording::static_op([]() noexcept { return 0; });
   const auto sampled = recording::static_op(
@@ -1282,10 +1300,13 @@ TEST(FlowlogHost, RotatingInitializerReadsStateOnEachSlotsFirstSubmit) {
   bind(dylib, "output", &output);
 
   Schedule schedule;
-  for (int expected : {0, 1, 0, 1, 0, 1}) {
+  constexpr std::array expected = prunes_redundant_slots
+                                      ? std::array{0, 0, 0, 0, 0, 0}
+                                      : std::array{0, 1, 0, 1, 0, 1};
+  for (int value : expected) {
     schedule.submit(dylib);
     schedule.drain();
-    EXPECT_EQ(output, expected);
+    EXPECT_EQ(output, value);
   }
 }
 
@@ -1364,6 +1385,167 @@ TEST(FlowlogHost, StableWriteWaitsForBothReadersFromPreviousSubmit) {
 }
 
 #ifndef STROBE_FLOWLOG_TEST_REPR
+
+struct SlotObservation {
+  int value = 0;
+  std::uintptr_t address = 0;
+};
+
+SlotObservation observe_slot(const int &value) noexcept {
+  return {value, reinterpret_cast<std::uintptr_t>(&value)};
+}
+
+TEST(FlowlogSlotPlanning, ChecksEveryLastUserThroughTransitiveDependencies) {
+  for (const bool join_both_readers : {false, true}) {
+    SCOPED_TRACE(join_both_readers);
+    flowlog::begin();
+    const auto carried = flowlog::static_op([]() noexcept { return 0; });
+    const auto previous = flowlog::clone(carried);
+    flowlog::fork();
+    const auto started = flowlog::external<int *>("started");
+    const auto value = flowlog::op(
+        [](const int &prior, int *&started) noexcept {
+          ++*started;
+          return prior + 1;
+        },
+        previous, started);
+
+    // Keep the carried edge's sink separate from the first user of value.
+    flowlog::fork();
+    const auto checkpoint = flowlog::external<int *>("checkpoint");
+    flowlog::op([](const int &prior, int *&out) noexcept { *out = prior; },
+                previous, checkpoint);
+
+    const auto read = [](const int &value, SlotObservation *&out) noexcept {
+      *out++ = observe_slot(value);
+      return value;
+    };
+    flowlog::fork();
+    const auto left =
+        flowlog::op(read, value, flowlog::external<SlotObservation *>("left"));
+    flowlog::fork();
+    const auto right =
+        flowlog::op(read, value, flowlog::external<SlotObservation *>("right"));
+
+    // The carried edge starts at the join, which does not access value.
+    flowlog::fork();
+    if (join_both_readers) {
+      flowlog::op(
+          [](int &next, const int &left, const int &right) noexcept {
+            next = std::min(left, right);
+          },
+          carried, left, right);
+    } else {
+      flowlog::op([](int &next, const int &left) noexcept { next = left; },
+                  carried, left);
+    }
+
+    int start_count = 0;
+    int previous_value = -1;
+    std::array<SlotObservation, 3> left_reads{}, right_reads{};
+    const auto dylib = flowlog::end({.pipeline_depth = 2}).open();
+    bind(dylib, "started", &start_count);
+    bind(dylib, "checkpoint", &previous_value);
+    bind(dylib, "left", left_reads.data());
+    bind(dylib, "right", right_reads.data());
+
+    Schedule schedule;
+    const auto gate = schedule.acquire();
+    touch(dylib, "right", gate);
+    for (std::size_t i = 0; i < left_reads.size(); ++i) {
+      schedule.submit(dylib);
+    }
+    schedule.run_ready();
+    EXPECT_EQ(start_count, join_both_readers ? 1 : 2);
+    EXPECT_EQ(right_reads[0].address, 0u);
+
+    schedule.complete(gate);
+    schedule.drain();
+    EXPECT_EQ(previous_value, 2);
+    for (std::size_t i = 0; i < left_reads.size(); ++i) {
+      EXPECT_EQ(left_reads[i].value, static_cast<int>(i + 1));
+      EXPECT_EQ(right_reads[i].value, left_reads[i].value);
+      EXPECT_EQ(right_reads[i].address, left_reads[i].address);
+    }
+    if (join_both_readers) {
+      EXPECT_EQ(left_reads[0].address, left_reads[1].address);
+    } else {
+      EXPECT_NE(left_reads[0].address, left_reads[1].address);
+    }
+    EXPECT_EQ(left_reads[0].address, left_reads[2].address);
+  }
+}
+
+TEST(FlowlogSlotPlanning, ChecksEveryFirstUserOfADiscardedStatic) {
+  for (const bool order_both_readers : {false, true}) {
+    SCOPED_TRACE(order_both_readers);
+    flowlog::begin();
+    const auto value = flowlog::static_op([]() noexcept { return 0; });
+    const auto carried = flowlog::static_op([]() noexcept { return 0; });
+    const auto read_after_write =
+        [](const int &value, SlotObservation *&out, const int &) noexcept {
+          *out++ = observe_slot(value);
+        };
+    const auto left = flowlog::external<SlotObservation *>("left");
+    flowlog::op(read_after_write, value, left, carried);
+    flowlog::fork();
+    const auto right = flowlog::external<SlotObservation *>("right");
+    if (order_both_readers) {
+      flowlog::op(read_after_write, value, right, carried);
+    } else {
+      flowlog::op(
+          [](const int &value, SlotObservation *&out) noexcept {
+            *out++ = observe_slot(value);
+          },
+          value, right);
+    }
+    flowlog::fork();
+    const auto writes = flowlog::external<int *>("writes");
+    flowlog::op(
+        [](int &value, int &carried, int *&writes) noexcept {
+          ++value;
+          ++carried;
+          ++*writes;
+        },
+        value, carried, writes);
+    flowlog::discard(value);
+
+    int write_count = 0;
+    std::array<SlotObservation, 3> left_reads{}, right_reads{};
+    const auto dylib = flowlog::end({.pipeline_depth = 2}).open();
+    bind(dylib, "left", left_reads.data());
+    bind(dylib, "right", right_reads.data());
+    bind(dylib, "writes", &write_count);
+
+    Schedule schedule;
+    const auto gate = schedule.acquire();
+    touch(dylib, "writes", gate);
+    for (std::size_t i = 0; i < left_reads.size(); ++i) {
+      schedule.submit(dylib);
+    }
+    schedule.run_ready();
+    EXPECT_EQ(write_count, 0);
+    EXPECT_EQ(left_reads[1].address, 0u);
+    EXPECT_EQ(right_reads[1].address != 0, !order_both_readers);
+    EXPECT_EQ(right_reads[2].address, 0u);
+
+    schedule.complete(gate);
+    schedule.drain();
+    EXPECT_EQ(write_count, 3);
+    const int slots = order_both_readers ? 1 : 2;
+    for (std::size_t i = 0; i < left_reads.size(); ++i) {
+      EXPECT_EQ(left_reads[i].value, static_cast<int>(i) / slots);
+      EXPECT_EQ(right_reads[i].value, left_reads[i].value);
+      EXPECT_EQ(right_reads[i].address, left_reads[i].address);
+    }
+    if (order_both_readers) {
+      EXPECT_EQ(left_reads[0].address, left_reads[1].address);
+    } else {
+      EXPECT_NE(left_reads[0].address, left_reads[1].address);
+    }
+    EXPECT_EQ(left_reads[0].address, left_reads[2].address);
+  }
+}
 
 TEST(FlowlogStructured, InitializesLoopStaticOnTheFirstTakenIteration) {
   flowlog::begin();
