@@ -21,9 +21,9 @@ public:
     if (this == &o) {
       return *this;
     }
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs = rhs; },
-                m_object, o.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs = rhs; },
+        m_object, o.m_object);
     return *this;
   }
 
@@ -169,58 +169,58 @@ public:
   }
 
   integral &operator+=(const integral &rhs) noexcept {
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs += rhs; },
-                m_object, rhs.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs += rhs; },
+        m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator-=(const integral &rhs) noexcept {
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs -= rhs; },
-                m_object, rhs.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs -= rhs; },
+        m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator*=(const integral &rhs) noexcept {
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs *= rhs; },
-                m_object, rhs.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs *= rhs; },
+        m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator/=(const integral &rhs) noexcept {
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs /= rhs; },
-                m_object, rhs.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs /= rhs; },
+        m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator%=(const integral &rhs) noexcept {
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs %= rhs; },
-                m_object, rhs.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs %= rhs; },
+        m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator&=(const integral &rhs) noexcept {
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs &= rhs; },
-                m_object, rhs.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs &= rhs; },
+        m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator|=(const integral &rhs) noexcept {
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs |= rhs; },
-                m_object, rhs.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs |= rhs; },
+        m_object, rhs.m_object);
     return *this;
   }
 
   integral &operator^=(const integral &rhs) noexcept {
-    flowlog::op([](runtime_type &lhs,
-                   const runtime_type &rhs) noexcept { lhs ^= rhs; },
-                m_object, rhs.m_object);
+    flowlog::op(
+        [](runtime_type &lhs, const runtime_type &rhs) noexcept { lhs ^= rhs; },
+        m_object, rhs.m_object);
     return *this;
   }
 
@@ -266,14 +266,14 @@ private:
 
 } // namespace detail
 
-using int64_t = detail::integral<int64_t>;
-using int32_t = detail::integral<int32_t>;
-using int16_t = detail::integral<int16_t>;
-using int8_t = detail::integral<int8_t>;
+using i64 = detail::integral<int64_t>;
+using i32 = detail::integral<int32_t>;
+using i16 = detail::integral<int16_t>;
+using i8 = detail::integral<int8_t>;
 
-using uint64_t = detail::integral<uint64_t>;
-using uint32_t = detail::integral<uint32_t>;
-using uint16_t = detail::integral<uint16_t>;
-using uint8_t = detail::integral<uint8_t>;
+using u64 = detail::integral<uint64_t>;
+using u32 = detail::integral<uint32_t>;
+using u16 = detail::integral<uint16_t>;
+using u8 = detail::integral<uint8_t>;
 
 } // namespace strobe::flowlog

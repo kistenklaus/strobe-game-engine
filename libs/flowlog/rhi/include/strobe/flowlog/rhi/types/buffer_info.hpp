@@ -12,7 +12,7 @@ class BufferInfo {
 public:
   using runtime_type = rhi::BufferInfo;
   BufferInfo(const rhi::BufferInfo &info) : m_object(info) {}
-  BufferInfo(flowlog::uint64_t size, BufferUsage bufferUsage,
+  BufferInfo(flowlog::u64 size, BufferUsage bufferUsage,
              MemoryUsage memoryUsage)
       : m_object(flowlog::op(
             [](const ::uint64_t &size, const rhi::BufferUsage &bufferUsage,

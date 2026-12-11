@@ -173,7 +173,7 @@ TEST(FlowlogLang, Int64OperatorsMatchNativeOperations) {
   const auto expected = evaluate_int64_operators(input);
 
   flowlog::begin();
-  const auto result = evaluate_int64_operators(flowlog::int64_t{input});
+  const auto result = evaluate_int64_operators(flowlog::i64{input});
   record_output(result);
 
   expect_outputs(flowlog::end(),
@@ -184,8 +184,8 @@ TEST(FlowlogLang, Int64CompoundAssignmentUpdatesAliasedObjects) {
   flowlog::begin();
   flowlog::Object<std::int64_t> original = 3;
   auto persistent = flowlog::static_op([]() noexcept -> std::int64_t { return 0; });
-  flowlog::int64_t automatic = original;
-  flowlog::int64_t counter = persistent;
+  flowlog::i64 automatic = original;
+  flowlog::i64 counter = persistent;
   automatic += 2;
   counter += 1;
 
@@ -205,7 +205,7 @@ TEST(FlowlogLang, AssignmentUpdatesStaticIntegerAndBooleanObjects) {
   const auto number =
       flowlog::static_op([]() noexcept -> std::int64_t { return 0; });
   const auto flag = flowlog::static_op([]() noexcept { return false; });
-  flowlog::int64_t counter = number;
+  flowlog::i64 counter = number;
   flowlog::boolean enabled = flag;
   counter = 7;
   enabled = true;
@@ -225,7 +225,7 @@ void expect_automatic_update_in_branch(const auto &update) {
   flowlog::op([](int &value) noexcept { ++value; }, frame);
   const auto condition =
       flowlog::op([](const int &value) noexcept { return value % 2 != 0; }, frame);
-  flowlog::int64_t result = 3;
+  flowlog::i64 result = 3;
   flowlog::when(condition);
   update(result);
   flowlog::end_block();
@@ -235,19 +235,19 @@ void expect_automatic_update_in_branch(const auto &update) {
 }
 
 TEST(FlowlogLang, ExplicitWriteUpdatesAutomaticValueAcrossBranch) {
-  expect_automatic_update_in_branch([](flowlog::int64_t &result) {
+  expect_automatic_update_in_branch([](flowlog::i64 &result) {
     flowlog::op([](std::int64_t &value) noexcept { value += 2; }, result);
   });
 }
 
 TEST(FlowlogLang, AutomaticCompoundAssignmentPreservesUntakenBranchValue) {
   expect_automatic_update_in_branch(
-      [](flowlog::int64_t &result) { result += 2; });
+      [](flowlog::i64 &result) { result += 2; });
 }
 
 TEST(FlowlogLang, AutomaticCopyAssignmentPreservesUntakenBranchValue) {
   expect_automatic_update_in_branch(
-      [](flowlog::int64_t &result) { result = 5; });
+      [](flowlog::i64 &result) { result = 5; });
 }
 
 TEST(FlowlogLang, BooleanAssignmentsPreserveUntakenBranchValues) {
@@ -273,9 +273,9 @@ TEST(FlowlogLang, BooleanAssignmentsPreserveUntakenBranchValues) {
 
 TEST(FlowlogLang, IntegralComparisonsProduceSymbolicBooleans) {
   flowlog::begin();
-  const flowlog::int64_t low = -42;
-  const flowlog::int64_t high = std::int64_t{1} << 40;
-  const flowlog::uint64_t high_bit = std::uint64_t{1} << 63;
+  const flowlog::i64 low = -42;
+  const flowlog::i64 high = std::int64_t{1} << 40;
+  const flowlog::u64 high_bit = std::uint64_t{1} << 63;
 
   const auto valid =
       (low == -42) && !(low == high) && (low != high) && !(-42 != low) &&
