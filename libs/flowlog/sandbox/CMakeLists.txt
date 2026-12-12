@@ -14,6 +14,9 @@ add_executable(strobe-flowlog-sandbox EXCLUDE_FROM_ALL
   ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp
 )
 
+# The generated dylib resolves RHI calls against the sandbox executable.
+set_target_properties(strobe-flowlog-sandbox PROPERTIES ENABLE_EXPORTS ON)
+
 target_link_libraries(strobe-flowlog-sandbox
   PRIVATE strobe-flowlog
   PRIVATE strobe-flowlog-lang

@@ -1,6 +1,8 @@
 #include "strobe/flowlog/frontend/frontend.hpp"
 #include "strobe/core/containers/hash_map.hpp"
 #include "strobe/flowlog/compiler/compile.hpp"
+#include "strobe/flowlog/frontend/intrinsics/rhi.hpp"
+#include "strobe/flowlog/frontend/jit.hpp"
 #include <cassert>
 #include <memory>
 #include <optional>
@@ -18,13 +20,26 @@ struct Context {
   ast::Instruction *record_instruction(std::optional<jit::FnCapture> fn,
                                        Vector<ast::Reference> arguments,
                                        std::string_view dname = {}) {
-    auto *instruction = std::construct_at(
-        static_cast<ast::Instruction *>(dsl.instruction_pool.allocate()),
-        static_cast<uint32_t>(dsl.instructions.size()), fn,
-        std::move(arguments), dname);
-    dsl.instructions.push_back(instruction);
+    auto *instruction = dsl.make_instruction(fn, std::move(arguments), dname);
     dsl.tokens.emplace_back(instruction);
     return instruction;
+  }
+
+  ast::DeviceObject *declare_device_object(ast::DeviceObjectKind kind) noexcept {
+    auto *object = std::construct_at(
+        static_cast<ast::DeviceObject *>(dsl.device_object_pool.allocate()),
+        ast::DeviceObject{kind,
+                          static_cast<uint32_t>(dsl.device_objects.size())});
+    dsl.device_objects.push_back(object);
+    return object;
+  }
+
+  void record_intrinsic(ast::Intrinsic::Payload payload) noexcept {
+    auto *intrinsic = std::construct_at(
+        static_cast<ast::Intrinsic *>(dsl.intrinsic_pool.allocate()),
+        std::move(payload));
+    dsl.intrinsics.push_back(intrinsic);
+    dsl.tokens.emplace_back(intrinsic);
   }
 };
 
@@ -169,12 +184,111 @@ void loop(location condition) {
       compiler::Token::loop(static_cast<ast::Location *>(condition)));
 }
 
-jit::Dylib end_frame(std::uint32_t pipeline_depth) {
+jit::Dylib end_frame(const Options &options) {
   ZoneScopedN("flowlog::frontend::end_frame");
   auto dsl = std::move(context().dsl);
   current_context.reset();
-  return compiler::compile(std::move(dsl), pipeline_depth);
+  return compiler::compile(std::move(dsl), options);
 }
 
 } // namespace frontend
+
+namespace intrinsics {
+
+buffer decl_buffer() noexcept {
+  return context().declare_device_object(ast::DeviceObjectKind::Buffer);
+}
+
+cmdbuf decl_cmdbuf() noexcept {
+  return context().declare_device_object(ast::DeviceObjectKind::CommandBuffer);
+}
+
+queue decl_queue() noexcept {
+  return context().declare_device_object(ast::DeviceObjectKind::Queue);
+}
+
+timepoint decl_timepoint() noexcept {
+  return context().declare_device_object(ast::DeviceObjectKind::Timepoint);
+}
+
+void bind_buffer(buffer buffer, frontend::location location) noexcept {
+  context().record_intrinsic(ast::Intrinsic::BindBuffer{
+      static_cast<const ast::DeviceObject *>(buffer),
+      static_cast<ast::Location *>(location)});
+}
+
+void bind_buffer_descriptor(buffer buffer,
+                            frontend::location descriptor) noexcept {
+  context().record_intrinsic(ast::Intrinsic::BindBufferDescriptor{
+      static_cast<const ast::DeviceObject *>(buffer),
+      static_cast<ast::Location *>(descriptor)});
+}
+
+void bind_timepoint(timepoint timepoint, frontend::location location) noexcept {
+  context().record_intrinsic(ast::Intrinsic::BindTimepoint{
+      static_cast<const ast::DeviceObject *>(timepoint),
+      static_cast<ast::Location *>(location)});
+}
+
+void discard_buffer(buffer buffer, frontend::location serial) noexcept {
+  context().record_intrinsic(ast::Intrinsic::DiscardBuffer{
+      static_cast<const ast::DeviceObject *>(buffer),
+      static_cast<ast::Location *>(serial)});
+}
+
+frontend::location lifetime_of(buffer buffer) noexcept {
+  auto result = frontend::decl_location(frontend::decl_type<lifetime>(),
+                                        frontend::Storage::Auto);
+  context().record_intrinsic(ast::Intrinsic::LifetimeOf{
+      static_cast<const ast::DeviceObject *>(buffer),
+      static_cast<ast::Location *>(result)});
+  return result;
+}
+
+void buffer_access(cmdbuf cmd, buffer buffer, PipelineStage stage,
+                   Access access) noexcept {
+  context().record_intrinsic(ast::Intrinsic::BufferAccess{
+      static_cast<const ast::DeviceObject *>(cmd),
+      static_cast<const ast::DeviceObject *>(buffer), stage, access});
+}
+
+void queue_submit(queue queue, cmdbuf cmd, timepoint timepoint,
+                  frontend::location serial) noexcept {
+  context().record_intrinsic(ast::Intrinsic::QueueSubmit{
+      static_cast<const ast::DeviceObject *>(queue),
+      static_cast<const ast::DeviceObject *>(cmd),
+      static_cast<const ast::DeviceObject *>(timepoint),
+      static_cast<ast::Location *>(serial)});
+}
+
+void queue_wait(queue queue, timepoint timepoint) noexcept {
+  context().record_intrinsic(ast::Intrinsic::QueueWait{
+      static_cast<const ast::DeviceObject *>(queue),
+      static_cast<const ast::DeviceObject *>(timepoint)});
+}
+
+timepoint queue_timeline(queue queue) {
+  auto *result =
+      context().declare_device_object(ast::DeviceObjectKind::Timepoint);
+  context().record_intrinsic(ast::Intrinsic::QueueTimeline{
+      static_cast<const ast::DeviceObject *>(queue), result});
+  return result;
+}
+
+void fence_wait(timepoint timepoint, frontend::location serial) noexcept {
+  context().record_intrinsic(ast::Intrinsic::FenceWait{
+      static_cast<const ast::DeviceObject *>(timepoint),
+      static_cast<ast::Location *>(serial)});
+}
+
+frontend::location barrier_at(cmdbuf cmd) {
+  auto result = frontend::decl_location(frontend::decl_type<barrier_info>(),
+                                        frontend::Storage::Auto);
+  context().record_intrinsic(ast::Intrinsic::BarrierAt{
+      static_cast<const ast::DeviceObject *>(cmd),
+      static_cast<ast::Location *>(result)});
+  return result;
+}
+
+} // namespace intrinsics
 } // namespace strobe::flowlog

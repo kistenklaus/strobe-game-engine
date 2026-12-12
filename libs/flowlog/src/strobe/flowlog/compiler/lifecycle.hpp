@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -21,6 +22,7 @@ class Lifecycle {
   using Bits = BitVector<>;
   using Operation = LIR::Operation;
   using Body = std::vector<Operation>;
+  using RecordedOperations = Vector<Vector<std::optional<Operation>>>;
   using SegmentId = std::size_t;
   static constexpr SegmentId no_segment = std::numeric_limits<SegmentId>::max();
 
@@ -55,8 +57,7 @@ public:
   }
 
   LIR build() {
-    record_operations(m_dir.oir);
-    place_phases();
+    place_phases(record_operations(m_dir.oir));
     project_dependencies();
     place_lifetimes();
     return LIR{
@@ -113,22 +114,26 @@ private:
     Body result;
     result.reserve(body.size());
     for (const auto &op : body) {
-      result.push_back(lower_operation(op));
+      if (auto lowered = lower_operation(op)) {
+        result.push_back(std::move(*lowered));
+      }
     }
     return result;
   }
 
-  static Operation lower_operation(const OIR::Operation &op) {
+  static std::optional<Operation> lower_operation(const OIR::Operation &op) {
     if (const auto *inst = std::get_if<const ast::Instruction *>(&op.value)) {
       const auto *result = target(**inst, Access::Constructs);
-      return {*inst, result && result->storage() == Storage::Static};
+      return Operation{*inst, result && result->storage() == Storage::Static};
     }
     if (const auto *branch = std::get_if<OIR::Branch>(&op.value)) {
-      return {LIR::Branch{branch->condition, lower_body(branch->then_ops),
-                          lower_body(branch->else_ops)}};
+      return Operation{LIR::Branch{branch->condition, lower_body(branch->then_ops),
+                                   lower_body(branch->else_ops)}};
     }
-    const auto &loop = std::get<OIR::Loop>(op.value);
-    return {LIR::Loop{loop.condition, lower_body(loop.body)}};
+    if (const auto *loop = std::get_if<OIR::Loop>(&op.value)) {
+      return Operation{LIR::Loop{loop->condition, lower_body(loop->body)}};
+    }
+    return std::nullopt;
   }
 
   template <typename Fn>
@@ -155,18 +160,23 @@ private:
     }
   }
 
-  void record_operations(const OIR &oir) {
+  RecordedOperations record_operations(const OIR &oir) {
+    RecordedOperations recorded;
+    recorded.reserve(oir.segments.size());
     for (const auto &segment : oir.segments) {
-      auto &operations = m_submit.emplace_back().operations;
+      auto &operations = recorded.emplace_back();
       operations.reserve(segment.operations.size());
       for (const auto &op : segment.operations) {
         auto &lowered = operations.emplace_back(lower_operation(op));
-        if (const auto *inst = instruction(lowered)) {
+        if (!lowered) {
+          continue;
+        }
+        if (const auto *inst = instruction(*lowered)) {
           if (const auto *result = target(*inst, Access::Constructs)) {
             m_state[result->index()].unconditional_construction = true;
           }
         }
-        for_each_access(lowered, [&](const ast::Location &loc, Access access) {
+        for_each_access(*lowered, [&](const ast::Location &loc, Access access) {
           auto &state = m_state[loc.index()];
           state.written |= (access & Access::Write) != 0u;
           state.discarded |= (access & Access::Discards) != 0u;
@@ -174,12 +184,15 @@ private:
         });
       }
     }
+    return recorded;
   }
 
   ast::Location *init_target(NodeId node, const Operation &op,
                              span<const NodeId> previous_definitions) const {
     const auto *inst = instruction(op);
-    if (inst == nullptr || !inst->fn()) {
+    if (inst == nullptr ||
+        (!inst->fn() &&
+         inst->deferred_phase() != ast::DeferredPhase::InitEligible)) {
       return nullptr;
     }
     auto *result = target(*inst, Access::Constructs);
@@ -231,7 +244,7 @@ private:
     return result;
   }
 
-  void place_phases() {
+  void place_phases(RecordedOperations original) {
     const auto &graph = m_dir.same_submit;
     Vector<Vector<NodeId>> previous_definitions(graph.nodeCount(),
                                                 Vector<NodeId>{});
@@ -241,16 +254,18 @@ private:
       }
     }
 
-    auto original = std::move(m_submit);
     for (const auto node : graph::topological_sort(graph)) {
       const auto &position = graph.get(node);
-      auto &op = original[position.segment].operations[position.index];
+      auto &op = original[position.segment][position.index];
+      if (!op) {
+        continue;
+      }
       if (const auto *result =
-              init_target(node, op, previous_definitions[*node])) {
+              init_target(node, *op, previous_definitions[*node])) {
         m_init.set(*node);
         m_state[result->index()].initialized_in_init = true;
-        op.lazy = false;
-        m_init_ops.push_back(std::move(op));
+        op->lazy = false;
+        m_init_ops.push_back(std::move(*op));
       }
     }
 
@@ -261,20 +276,23 @@ private:
         continue;
       }
       const auto &position = graph.get(NodeId{i});
+      auto &op = original[position.segment][position.index];
+      if (!op) {
+        continue;
+      }
       auto &id = segment_ids[position.segment];
       if (id == no_segment) {
         id = m_submit.size();
         m_submit.emplace_back();
       }
-      auto &op = original[position.segment].operations[position.index];
       m_segment[i] = id;
-      if (!op.lazy) {
+      if (!op->lazy) {
         m_repeating.set(i);
       }
-      for_each_access(op, [&](const ast::Location &loc, Access) {
+      for_each_access(*op, [&](const ast::Location &loc, Access) {
         used_in_submit.set(loc.index());
       });
-      m_submit[id].operations.push_back(std::move(op));
+      m_submit[id].operations.push_back(std::move(*op));
     }
 
     used_in_submit.for_each_set_bit([&](std::size_t index) {

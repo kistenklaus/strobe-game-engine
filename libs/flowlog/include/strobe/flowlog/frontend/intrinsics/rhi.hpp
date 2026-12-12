@@ -1,9 +1,7 @@
 #pragma once
 
 #include "strobe/flowlog/frontend/frontend.hpp"
-#include "strobe/rhi/types/access.hpp"
-#include "strobe/rhi/types/pipeline_stage.hpp"
-#include <cstdint>
+#include "strobe/flowlog/frontend/intrinsics/structs.hpp"
 
 namespace strobe::flowlog::intrinsics {
 
@@ -12,15 +10,6 @@ using cmdbuf = void *;
 
 using queue = void *;
 using timepoint = void *;
-
-struct lifetime {
-  uint32_t begin;
-  uint32_t end;
-};
-
-struct barrier_info {
-  bool active;
-};
 
 buffer decl_buffer() noexcept;
 cmdbuf decl_cmdbuf() noexcept;
@@ -31,15 +20,19 @@ timepoint decl_timepoint() noexcept;
 
 void bind_buffer(buffer buffer, frontend::location location) noexcept;
 
-void bind_timepoint(buffer buffer, frontend::location location) noexcept;
+// The descriptor is constructed from the buffer selected for the same entry.
+void bind_buffer_descriptor(buffer buffer,
+                            frontend::location descriptor) noexcept;
+
+void bind_timepoint(timepoint timepoint, frontend::location location) noexcept;
 
 void discard_buffer(buffer buffer, frontend::location serial) noexcept;
 
 // returns a location of a Object<lifetime>
 frontend::location lifetime_of(buffer buffer) noexcept;
 
-void buffer_access(cmdbuf cmd, buffer buffer, rhi::PipelineStage stage,
-                   rhi::Access access) noexcept;
+void buffer_access(cmdbuf cmd, buffer buffer, PipelineStage stage,
+                   Access access) noexcept;
 
 void queue_submit(queue queue, cmdbuf cmd, timepoint timepoint,
                   frontend::location serial) noexcept;

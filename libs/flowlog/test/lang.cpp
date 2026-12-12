@@ -131,7 +131,7 @@ TEST(FlowlogLang, UsesConfiguredPipelineDepthForOverlappingJobs) {
   record_output(sum);
   flowlog::discard(x);
 
-  expect_outputs(flowlog::end({.pipeline_depth = 3}), {3, 3, 3, 4, 4, 4});
+  expect_outputs(flowlog::end({.host_pipeline_depth = 3}), {3, 3, 3, 4, 4, 4});
 }
 
 TEST(FlowlogLang, ConvertsArgumentsToParameterObjects) {
@@ -327,7 +327,7 @@ TEST(FlowlogLang, WideReductionFeedsPersistentTotalAcrossSubmits) {
     }
     expected[i] = sum;
   }
-  expect_outputs(flowlog::end({.pipeline_depth = 3}), expected);
+  expect_outputs(flowlog::end({.host_pipeline_depth = 3}), expected);
 }
 
 TEST(FlowlogLang, TouchChainsRealHostJobsAcrossSchedulerSlotReuse) {
@@ -342,7 +342,7 @@ TEST(FlowlogLang, TouchChainsRealHostJobsAcrossSchedulerSlotReuse) {
   const auto output = flowlog::external<int *>("output");
   flowlog::op([](const int &value, int *&out) noexcept { *out++ = value; },
               snapshot, output);
-  const auto dylib = flowlog::end({.pipeline_depth = 3}).open();
+  const auto dylib = flowlog::end({.host_pipeline_depth = 3}).open();
 
   constexpr std::size_t frames = 2 * sync::JobScheduler::SLOT_COUNT + 1;
   std::array<int, frames> values{};
@@ -442,7 +442,7 @@ TEST(FlowlogLang, SerializedDylibPreservesMultishotExecution) {
   const auto counter = flowlog::static_op([]() noexcept { return 5; });
   record_increment_and_output(counter);
   flowlog::discard(counter);
-  const auto program = flowlog::end({.pipeline_depth = 3});
+  const auto program = flowlog::end({.host_pipeline_depth = 3});
   program.write(path);
 
   const auto restored = strobe::jit::Dylib::load(path);

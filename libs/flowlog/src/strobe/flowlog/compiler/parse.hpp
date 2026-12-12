@@ -46,6 +46,8 @@ private:
     switch (token.kind()) {
     case TokenKind::Instruction:
       return m_arena.make_node(token.instruction());
+    case TokenKind::Intrinsic:
+      return m_arena.make_node(token.intrinsic());
     case TokenKind::Begin: {
       auto *body = parse_body();
       consume_end(opener);
@@ -93,7 +95,7 @@ private:
 
 } // namespace detail
 
-// The arena owns the nodes. Their instruction and location pointers borrow the
+// The arena owns the nodes. Instructions, intrinsics, and locations borrow the
 // DSL.
 [[nodiscard]] inline ast::Node *parse(const DSL &dsl, ast::Arena &arena) {
   ZoneScopedN("flowlog::parse");

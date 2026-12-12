@@ -33,6 +33,7 @@ struct DIR {
 
   // One node per outer operation in recording order. Structured bodies stay
   // within the OIR operation. An operation's segment is its task candidate.
+  // Device markers keep their positions and have empty host effects.
   // Same-submit dependencies point forward in recording order.
   Graph<Operation, Dependency> same_submit;
   Vector<InterSubmitDependency> inter_submit;

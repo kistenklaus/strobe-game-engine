@@ -30,6 +30,11 @@ private:
   struct Context {
     Object<rhi::ResourceDescriptor> object;
     detail::DescriptorRecord record;
+
+
+    ~Context() {
+      flowlog::discard(object);
+    }
   };
 
   explicit ResourceDescriptor(Object<rhi::ResourceDescriptor> object,

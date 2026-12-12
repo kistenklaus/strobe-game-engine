@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fmt/format.h>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 
@@ -198,14 +199,12 @@ private:
     return argv;
   }
 
-  void emit_guarded(jit::BodyBuilder &body, SIR::invocation_id invocation,
-                    jit::FnCapture fn, jit::Pointer argument, std::size_t guard,
-                    bool constructed) {
+  void emit_guarded(jit::BodyBuilder &body, jit::Function entry,
+                    jit::Pointer argument, std::size_t guard, bool constructed) {
     const auto call = body.alloca(sizeof(GuardedCall), alignof(GuardedCall));
     body.store(call + offsetof(GuardedCall, flag), m_storage + guard);
     body.store(call + offsetof(GuardedCall, argument), argument);
-    body.store(call + offsetof(GuardedCall, entry),
-               define_thunk(invocation, fn));
+    body.store(call + offsetof(GuardedCall, entry), entry);
     body.store(call + offsetof(GuardedCall, constructed), constructed);
     body.call(m_builtin.guarded, call);
   }
@@ -220,9 +219,38 @@ private:
         op.result ? m_memory.guard_offsets[*op.result] : std::nullopt;
     if (op.lazy) {
       assert(guard);
-      emit_guarded(body, id, *op.fn, argv, *guard, false);
+      emit_guarded(body, define_thunk(id, *op.fn), argv, *guard, false);
     } else {
       body.call(*op.fn, argv);
+      if (guard) {
+        body.store(m_storage + *guard, std::uint8_t{1});
+      }
+    }
+  }
+
+  void emit(jit::BodyBuilder &, SIR::invocation_id,
+            const SIR::DeferredDefinition &) {
+    std::unreachable();
+  }
+
+  void emit(jit::BodyBuilder &body, SIR::invocation_id id,
+            const SIR::ConstantDefinition &op) {
+    const auto &type = *m_sir.resources[op.result].location.declaration.type;
+    const auto bytes = op.value.data();
+    assert(bytes.size() == type.size);
+    const auto source = m_module.constant(bytes.data(), bytes.size(), type.align);
+    const auto destination = resource(op.result);
+    const auto guard = m_memory.guard_offsets[op.result];
+    if (op.lazy) {
+      assert(guard);
+      const auto define = m_module.def(
+          fmt::format("constant_{}", id), jit::Linkage::Internal,
+          [&](jit::BodyBuilder &init, jit::Pointer result) {
+            init.copy(result, source, type.size, type.align, type.align);
+          });
+      emit_guarded(body, define, destination, *guard, false);
+    } else {
+      body.copy(destination, source, type.size, type.align, type.align);
       if (guard) {
         body.store(m_storage + *guard, std::uint8_t{1});
       }
@@ -237,7 +265,7 @@ private:
       const auto argv = body.alloca(sizeof(void *), alignof(void *));
       body.store(argv, resource(op.resource));
       if (guard) {
-        emit_guarded(body, id, *type.destructor, argv, *guard, true);
+        emit_guarded(body, define_thunk(id, *type.destructor), argv, *guard, true);
       } else {
         body.call(*type.destructor, argv);
       }
@@ -414,6 +442,12 @@ private:
 
 jit::Module codegen(const SIR &sir, const MemoryPlan &memory) {
   ZoneScopedN("flowlog::codegen");
+  if (std::ranges::any_of(sir.invocations, [](const SIR::Invocation &op) {
+        return std::holds_alternative<SIR::DeferredDefinition>(op.value);
+      })) {
+    throw std::runtime_error(
+        "Flowlog codegen requires deferred device definitions to be materialized");
+  }
   return Codegen(sir, memory).build();
 }
 

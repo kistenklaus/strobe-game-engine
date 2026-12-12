@@ -4,6 +4,7 @@
 #define FlowlogHost FlowlogRepr
 #else
 #include "strobe/flowlog/flowlog.hpp"
+#include "strobe/flowlog/frontend/intrinsics/rhi.hpp"
 #endif
 
 #include <algorithm>
@@ -29,6 +30,14 @@ constexpr bool prunes_redundant_slots = true;
 #endif
 namespace flowlog = strobe::flowlog;
 using strobe::jit::LoadedDylib;
+
+recording::Options host_options(std::uint32_t depth) {
+#ifdef STROBE_FLOWLOG_TEST_REPR
+  return {.pipeline_depth = depth};
+#else
+  return {.host_pipeline_depth = depth};
+#endif
+}
 
 // Execute ready jobs in reverse submission order to exercise the dependency
 // ABI.
@@ -454,7 +463,7 @@ TEST(FlowlogHost, LaterSubmitWaitsForWritesFromLazyInitializer) {
   recording::op(store, snapshot, recording::external<int *>("left"));
   recording::fork();
   recording::op(store, snapshot, recording::external<int *>("right"));
-  const auto dylib = recording::end({.pipeline_depth = 2}).open();
+  const auto dylib = recording::end(host_options(2)).open();
   std::array<int, 2> left{}, right{};
   bind(dylib, "left", left.data());
   bind(dylib, "right", right.data());
@@ -489,7 +498,7 @@ TEST(FlowlogHost, LaterWriteWaitsForEveryEarlierLazyInitializerRead) {
   record_sampler("right_permit", "right_samples");
   recording::fork();
   recording::op(store, counter, recording::external<int *>("counts"));
-  const auto program = recording::end({.pipeline_depth = 2});
+  const auto program = recording::end(host_options(2));
 
   for (const bool block_left : {false, true}) {
     SCOPED_TRACE(block_left);
@@ -529,7 +538,7 @@ TEST(FlowlogHost, InitChainPopulatesEverySlotOfADiscardedStatic) {
   recording::op([](int &value) noexcept { ++value; }, counter);
   record_int_output(counter);
   recording::discard(counter);
-  const auto dylib = recording::end({.pipeline_depth = 3}).open();
+  const auto dylib = recording::end(host_options(3)).open();
   int output = -1;
   bind(dylib, "output", &output);
 
@@ -580,7 +589,7 @@ TEST(FlowlogHost, AutomaticSlotsWaitForBlockedReadersBeforeReuse) {
     recording::fork();
     const auto ready = recording::external<int *>("ready");
     recording::op(append, value, ready);
-    const auto dylib = recording::end({.pipeline_depth = depth}).open();
+    const auto dylib = recording::end(host_options(depth)).open();
     constexpr std::array expected{1, 2, 3, 4, 5, 6, 7};
     std::array<int, expected.size()> blocked_values{};
     std::array<int, expected.size()> ready_values{};
@@ -808,10 +817,10 @@ TEST(FlowlogHost, EmptyRecordingCanSubmitRepeatedly) {
 TEST(FlowlogHost, RejectsZeroPipelineDepthAndAllowsNextRecording) {
   recording::begin();
   record_int_output(recording::Object<int>{7});
-  EXPECT_THROW(recording::end({.pipeline_depth = 0}), std::invalid_argument);
+  EXPECT_THROW(recording::end(host_options(0)), std::invalid_argument);
 
   recording::begin();
-  EXPECT_FALSE(recording::end({.pipeline_depth = 1}).bytes().empty());
+  EXPECT_FALSE(recording::end(host_options(1)).bytes().empty());
 }
 
 TEST(FlowlogHost, UnloadDestroysOnlyConstructedLazyStatics) {
@@ -971,7 +980,7 @@ TEST(FlowlogHost, DepthOneWaitsForDestructionBeforeReconstruction) {
   recording::op([](const TrackedObject &value,
                    int *&out) noexcept { *out = value.log->constructions; },
                 value, right);
-  const auto dylib = recording::end({.pipeline_depth = 1}).open();
+  const auto dylib = recording::end(host_options(1)).open();
   LifetimeLog log;
   int first = 0, second = 0;
   bind(dylib, "state", &log);
@@ -1010,7 +1019,7 @@ TEST(FlowlogHost, BlockingOneDiscardedHistoryLeavesTheOtherReady) {
   recording::op(step, right, right_output);
   recording::discard(right);
   constexpr std::uint32_t depth = 3;
-  const auto dylib = recording::end({.pipeline_depth = depth}).open();
+  const auto dylib = recording::end(host_options(depth)).open();
   std::array<int, 7> first{}, second{};
   bind(dylib, "left", first.data());
   bind(dylib, "right", second.data());
@@ -1063,7 +1072,7 @@ TEST(FlowlogHost, ForkedFeedbackMatchesSequentialSlotHistories) {
                   values[0], values[1], values[2], values[3], output);
     recording::discard(values[2]);
     recording::discard(values[3]);
-    const auto dylib = recording::end({.pipeline_depth = depth}).open();
+    const auto dylib = recording::end(host_options(depth)).open();
     std::array<State, 13> actual{};
     bind(dylib, "output", actual.data());
 
@@ -1143,7 +1152,7 @@ TEST(FlowlogHost, PipelinedFramesKeepStableAndRotatingHistories) {
         *out++ = {frame.seed, running, rotating};
       },
       frame, running, rotating, output);
-  const auto dylib = recording::end({.pipeline_depth = depth}).open();
+  const auto dylib = recording::end(host_options(depth)).open();
   std::array<FrameResult, inputs.size()> actual{};
   bind(dylib, "input", inputs.data());
   bind(dylib, "output", actual.data());
@@ -1328,7 +1337,7 @@ TEST(FlowlogHost, PreservesOverAlignedResourceAddresses) {
       },
       value);
   record_int_output(result);
-  const auto dylib = recording::end({.pipeline_depth = 3}).open();
+  const auto dylib = recording::end(host_options(3)).open();
   int output = -1;
   bind(dylib, "input", 9);
   bind(dylib, "output", &output);
@@ -1385,6 +1394,107 @@ TEST(FlowlogHost, StableWriteWaitsForBothReadersFromPreviousSubmit) {
 }
 
 #ifndef STROBE_FLOWLOG_TEST_REPR
+
+struct DeviceTrace {
+  std::array<std::uintptr_t, 4> buffers{};
+  std::array<std::uintptr_t, 4> descriptors{};
+  std::array<unsigned, 4> waited{};
+  unsigned count = 0;
+};
+
+namespace gpu = flowlog::intrinsics;
+
+struct DeviceSlotOptions {
+  bool discard = false;
+  bool lazy = false;
+  bool persistent_writer = false;
+  gpu::Access access = gpu::shader_storage_write;
+  unsigned depth = 2;
+};
+
+void expect_device_slots(DeviceSlotOptions options, unsigned buffer_slots,
+                         unsigned timepoint_slots) {
+  flowlog::begin();
+  const auto trace = flowlog::external<DeviceTrace *>("trace");
+  const auto buffer = gpu::decl_buffer();
+  const auto storage =
+      options.lazy ? flowlog::static_op([](DeviceTrace *const &) { return 0; }, trace)
+                   : flowlog::static_op([] { return 0; });
+  gpu::bind_buffer(buffer, storage._location());
+  if (options.discard) {
+    gpu::discard_buffer(buffer, storage._location());
+  }
+  const auto descriptor = flowlog::static_op(
+      [](const int &buffer) -> const int * { return &buffer; }, storage);
+  gpu::bind_buffer_descriptor(buffer, descriptor._location());
+
+  const auto cmd = gpu::decl_cmdbuf();
+  gpu::buffer_access(cmd, buffer, gpu::compute_shader, options.access);
+  if (options.persistent_writer) {
+    const auto other_buffer = gpu::decl_buffer();
+    const auto other_storage = flowlog::static_op([] { return 0; });
+    gpu::bind_buffer(other_buffer, other_storage._location());
+    gpu::buffer_access(cmd, other_buffer, gpu::compute_shader,
+                       gpu::shader_storage_write);
+  }
+  const auto queue = gpu::decl_queue();
+  const auto timepoint = gpu::decl_timepoint();
+  const auto serial = flowlog::static_op([] { return 0; });
+  const auto completion = flowlog::static_op([] { return 0u; });
+  gpu::bind_timepoint(timepoint, completion._location());
+  gpu::fence_wait(timepoint, serial._location());
+  flowlog::op([](int &, const unsigned &time, DeviceTrace *const &trace) {
+    trace->waited[trace->count] = time;
+  }, serial, completion, trace);
+  gpu::queue_submit(queue, cmd, timepoint, serial._location());
+  flowlog::op([](int &, unsigned &time, const int *const &descriptor,
+                 DeviceTrace *const &trace) {
+    trace->buffers[trace->count] = reinterpret_cast<std::uintptr_t>(descriptor);
+    trace->descriptors[trace->count] = reinterpret_cast<std::uintptr_t>(&descriptor);
+    time = ++trace->count;
+  }, serial, completion, descriptor, trace);
+  flowlog::discard(storage);
+  flowlog::discard(completion);
+
+  const auto dylib =
+      flowlog::end({.device_pipeline_depth = options.depth}).open();
+  DeviceTrace observed;
+  bind(dylib, "trace", &observed);
+  Schedule schedule;
+  for (std::size_t i = 0; i < observed.buffers.size(); ++i) {
+    schedule.submit(dylib);
+  }
+  schedule.drain();
+  ASSERT_EQ(observed.count, observed.buffers.size());
+  for (unsigned i = 0; i < observed.count; ++i) {
+    EXPECT_NE(observed.buffers[i], 0u);
+    EXPECT_EQ(observed.waited[i],
+              i < timepoint_slots ? 0u : i - timepoint_slots + 1);
+    for (unsigned j = 0; j < i; ++j) {
+      EXPECT_EQ(observed.buffers[i] == observed.buffers[j],
+                i % buffer_slots == j % buffer_slots);
+      EXPECT_EQ(observed.descriptors[i] == observed.descriptors[j],
+                i % buffer_slots == j % buffer_slots);
+    }
+  }
+}
+
+TEST(FlowlogDevice, PairsDiscardedBufferAndDescriptorSlots) {
+  for (const bool lazy : {false, true}) {
+    SCOPED_TRACE(lazy);
+    expect_device_slots({.discard = true, .lazy = lazy}, 2, 2);
+  }
+}
+
+TEST(FlowlogDevice, PersistentBufferHazardKeepsOneGpuFrameInFlight) {
+  expect_device_slots({}, 1, 1);
+  expect_device_slots({.discard = true, .persistent_writer = true}, 1, 1);
+}
+
+TEST(FlowlogDevice, ReadOnlyBuffersKeepOneSlotWithMultipleGpuFrames) {
+  expect_device_slots({.discard = true, .access = gpu::shader_storage_read,
+                       .depth = 3}, 1, 3);
+}
 
 struct SlotObservation {
   int value = 0;
@@ -1443,7 +1553,7 @@ TEST(FlowlogSlotPlanning, ChecksEveryLastUserThroughTransitiveDependencies) {
     int start_count = 0;
     int previous_value = -1;
     std::array<SlotObservation, 3> left_reads{}, right_reads{};
-    const auto dylib = flowlog::end({.pipeline_depth = 2}).open();
+    const auto dylib = flowlog::end({.host_pipeline_depth = 2}).open();
     bind(dylib, "started", &start_count);
     bind(dylib, "checkpoint", &previous_value);
     bind(dylib, "left", left_reads.data());
@@ -1512,7 +1622,7 @@ TEST(FlowlogSlotPlanning, ChecksEveryFirstUserOfADiscardedStatic) {
 
     int write_count = 0;
     std::array<SlotObservation, 3> left_reads{}, right_reads{};
-    const auto dylib = flowlog::end({.pipeline_depth = 2}).open();
+    const auto dylib = flowlog::end({.host_pipeline_depth = 2}).open();
     bind(dylib, "left", left_reads.data());
     bind(dylib, "right", right_reads.data());
     bind(dylib, "writes", &write_count);
@@ -1601,7 +1711,7 @@ TEST(FlowlogStructured, DestroysBranchLocalsBeforeTheNextLoopIteration) {
   flowlog::end_block();
   flowlog::op([](int &n) noexcept { --n; }, count);
   flowlog::end_block();
-  const auto dylib = flowlog::end({.pipeline_depth = 1}).open();
+  const auto dylib = flowlog::end({.host_pipeline_depth = 1}).open();
   LifetimeLog log;
   bind(dylib, "state", &log);
 
@@ -1626,7 +1736,7 @@ TEST(FlowlogStructured, ConditionalDiscardDoesNotRotateStaticStorage) {
   flowlog::when(condition);
   flowlog::discard(counter);
   flowlog::end_block();
-  const auto dylib = flowlog::end({.pipeline_depth = 3}).open();
+  const auto dylib = flowlog::end({.host_pipeline_depth = 3}).open();
   bool discard = false;
   int output = 0;
   bind(dylib, "flag", &discard);

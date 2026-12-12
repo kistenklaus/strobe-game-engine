@@ -9,5 +9,5 @@ PushConstants pc;
 [numthreads(1, 1, 1)]
 void main() {
   RWStructuredBuffer<uint> values = ResourceDescriptorHeap[pc.bufferIndex];
-  values[0] += 1;
+  values[0] = 1;
 }

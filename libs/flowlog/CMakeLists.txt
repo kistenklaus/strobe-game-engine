@@ -6,6 +6,8 @@ add_library(strobe-flowlog EXCLUDE_FROM_ALL
   src/strobe/flowlog/compiler/codegen.cpp
   src/strobe/flowlog/compiler/compile.cpp
   src/strobe/flowlog/compiler/dependency_analysis.cpp
+  src/strobe/flowlog/compiler/device_dependency_analysis.cpp
+  src/strobe/flowlog/compiler/host_device_link_analysis.cpp
   src/strobe/flowlog/compiler/memory_plan.cpp
   src/strobe/flowlog/frontend/frontend.cpp
   src/strobe/flowlog/repr/codegen.cpp

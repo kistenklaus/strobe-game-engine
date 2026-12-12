@@ -68,12 +68,12 @@ void append(Effects &before, const Effects &after) {
   }
 }
 
-Effects summarize(const OIR::Operation &op);
+Effects lower_and_summarize(OIR::Operation &op, DSL &dsl);
 
-Effects summarize_body(const std::vector<OIR::Operation> &body) {
+Effects lower_and_summarize_body(std::vector<OIR::Operation> &body, DSL &dsl) {
   Effects result;
-  for (const auto &op : body) {
-    append(result, summarize(op));
+  for (auto &op : body) {
+    append(result, lower_and_summarize(op, dsl));
   }
   return result;
 }
@@ -110,18 +110,33 @@ Effect alternative(Effect a, Effect b) {
           a.discards_at_end && b.discards_at_end};
 }
 
-Effects summarize(const OIR::Operation &op) {
+Effects lower_and_summarize(OIR::Operation &op, DSL &dsl) {
   if (const auto *instruction =
           std::get_if<const ast::Instruction *>(&op.value)) {
     return summarize_instruction(**instruction);
   }
+  if (const auto *intrinsic = std::get_if<const ast::Intrinsic *>(&op.value)) {
+    auto *result = (*intrinsic)->host_result();
+    if (!result) {
+      return Effects{};
+    }
+    if (!result->constructor()) {
+      const auto phase = (*intrinsic)->kind() == ast::IntrinsicKind::LifetimeOf
+                             ? ast::DeferredPhase::InitEligible
+                             : ast::DeferredPhase::AtRecordingSite;
+      result->constructor(dsl.make_instruction(*result, phase));
+    }
+    const auto *definition = result->constructor();
+    op.value = definition;
+    return summarize_instruction(*definition);
+  }
 
   Effects body;
   const ast::Location *condition;
-  if (const auto *branch = std::get_if<OIR::Branch>(&op.value)) {
+  if (auto *branch = std::get_if<OIR::Branch>(&op.value)) {
     condition = branch->condition;
-    body = summarize_body(branch->then_ops);
-    const auto otherwise = summarize_body(branch->else_ops);
+    body = lower_and_summarize_body(branch->then_ops, dsl);
+    const auto otherwise = lower_and_summarize_body(branch->else_ops, dsl);
     for (auto [index, effect] : body) {
       const auto it = otherwise.find(index);
       effect =
@@ -131,9 +146,9 @@ Effects summarize(const OIR::Operation &op) {
       body.try_emplace(index, alternative(Effect{}, effect));
     }
   } else {
-    const auto &loop = std::get<OIR::Loop>(op.value);
+    auto &loop = std::get<OIR::Loop>(op.value);
     condition = loop.condition;
-    body = summarize_body(loop.body);
+    body = lower_and_summarize_body(loop.body, dsl);
     // The test can fail on the first iteration, preserving the incoming value.
     for (auto [index, effect] : body) {
       effect = alternative(Effect{}, effect);
@@ -245,15 +260,15 @@ void add_inter_submit_edges(Vector<DIR::InterSubmitDependency> &edges,
 
 } // namespace
 
-DIR analyze_dependencies(OIR oir) {
+DIR analyze_dependencies(OIR oir, DSL &dsl) {
   ZoneScopedN("flowlog::analyze_dependencies");
   Builder graph;
   Vector<Vector<Use>> accesses(oir.locations.size(), Vector<Use>{});
   for (std::uint32_t segment = 0; segment < oir.segments.size(); ++segment) {
-    const auto &ops = oir.segments[segment].operations;
+    auto &ops = oir.segments[segment].operations;
     for (std::uint32_t index = 0; index < ops.size(); ++index) {
       const auto node = graph.addNode(DIR::Operation{segment, index});
-      for (const auto &[location, effect] : summarize(ops[index])) {
+      for (const auto &[location, effect] : lower_and_summarize(ops[index], dsl)) {
         accesses[location].push_back(Use{node, effect});
       }
     }

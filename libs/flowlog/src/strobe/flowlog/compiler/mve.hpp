@@ -1,10 +1,15 @@
 #pragma once
 
 #include "strobe/core/containers/bitvec.hpp"
+#include "strobe/core/containers/hash_map.hpp"
+#include "strobe/flowlog/compiler/cdir.hpp"
 #include "strobe/flowlog/compiler/sir.hpp"
 #include "strobe/flowlog/compiler/tir.hpp"
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -23,24 +28,49 @@ class ModuleVariableExpansion {
     Vector<SlotId> lazy{};
   };
 
+  struct ReuseFrontier {
+    Vector<SlotId> first{};
+    Vector<SlotId> last{};
+  };
+
+  struct BufferBinding {
+    const ast::Location *buffer = nullptr;
+    Vector<const ast::Location *> descriptors{};
+    bool ambiguous = false;
+    bool discarded = false;
+  };
+
 public:
-  ModuleVariableExpansion(const TIR &tir, std::uint32_t pipeline_depth)
-      : m_tir(tir), m_pipeline_depth(pipeline_depth),
+  ModuleVariableExpansion(const TIR &tir, std::uint32_t host_pipeline_depth,
+                          std::uint32_t device_pipeline_depth)
+      : m_tir(tir), m_host_pipeline_depth(host_pipeline_depth),
+        m_device_pipeline_depth(device_pipeline_depth),
         m_slots(tir.locations.size(), Vector<ResourceId>{}),
-        m_rotating_locations(tir.locations.size()),
+        m_rotation_periods(tir.locations.size(), std::uint32_t{0}),
+        m_device_bindings(tir.locations.size(), std::uint32_t{0}),
+        m_descriptor_buffers(tir.locations.size(), nullptr),
         m_stable_jobs(tir.submit.nodeCount(), std::nullopt) {}
 
-  SIR build() {
+  SIR build(const DDIR &ddir, const CDIR &cdir) {
+    plan_device_rotation(ddir, cdir);
     build_externals();
     build_entry(0);
-    plan_rotation(m_sir.entries.front());
-    if (m_rotating_locations.any()) {
-      for (SIR::entry_id i = 1; i < m_pipeline_depth; ++i) {
-        build_entry(i);
-      }
+    plan_host_rotation(m_sir.entries.front());
+    const auto count = entry_count();
+    for (SIR::entry_id i = 1; i < count; ++i) {
+      build_entry(i);
     }
     build_submit_dependencies();
     build_external_dependencies();
+    // An init-only buffer may be used during submit through its descriptor.
+    for (std::size_t loc = 0; loc < m_slots.size(); ++loc) {
+      if (m_device_bindings[loc]) {
+        for (auto slot = m_slots[loc].size(); slot < m_rotation_periods[loc];
+             ++slot) {
+          require_slot(loc, slot);
+        }
+      }
+    }
     build_init();
     build_shutdown();
     for (auto &submit : m_sir.submits) {
@@ -60,6 +90,161 @@ private:
     return location.storage == Storage::Auto ||
            (location.storage == Storage::Static &&
             location.discarded_at_boundary);
+  }
+
+  static bool accesses(const CDIR::HostOperation &host,
+                       const ast::Location *location, Access access) {
+    const auto *inst = std::get<const ast::Instruction *>(host.operation->value);
+    return std::ranges::any_of(inst->arguments(), [&](const ast::Reference &arg) {
+      return arg.kind() == ast::ReferenceKind::Location &&
+             arg.location() == location && (arg.access() & access) != 0u;
+    });
+  }
+
+  const ast::Location *frame_completion(const DDIR &ddir,
+                                        const CDIR &cdir) const {
+    // A single queue submission per frame makes its timepoint the frame's
+    // completion. The wait and submit share the location selected per entry.
+    if (ddir.submissions.size() != 1) {
+      return nullptr;
+    }
+    const auto &submit = ddir.submissions.front();
+    const auto origin =
+        std::get<DDIR::IntrinsicId>(ddir.order.get(submit.begin).origin);
+    const ast::Location *location = nullptr;
+    DDIR::IntrinsicId bound_at = 0;
+    for (const auto id : cdir.bindings) {
+      if (id >= origin) {
+        break;
+      }
+      const auto &intrinsic = *ddir.intrinsics[id].intrinsic;
+      if (intrinsic.kind() == ast::IntrinsicKind::BindTimepoint &&
+          !ddir.intrinsics[id].in_control_flow) {
+        const auto &binding = intrinsic.get<ast::Intrinsic::BindTimepoint>();
+        if (binding.timepoint == submit.info.timepoint) {
+          location = binding.location;
+          bound_at = id;
+        }
+      }
+    }
+    if (!location) {
+      return nullptr;
+    }
+    if (!accesses(cdir.submits.front(), location, Access::Write)) {
+      return nullptr;
+    }
+    for (const auto &wait : cdir.fence_waits) {
+      if (wait.origin <= bound_at || wait.origin >= origin) {
+        continue;
+      }
+      const auto &intrinsic = ddir.intrinsics[wait.origin].intrinsic
+                                  ->get<ast::Intrinsic::FenceWait>();
+      const auto &ops = m_tir.submit.get(wait.wait.task).operations;
+      const bool unconditional = std::ranges::any_of(
+          ops, [&](const LIR::Operation &op) { return &op == wait.wait.operation; });
+      if (unconditional && intrinsic.timepoint == submit.info.timepoint &&
+          accesses(wait.wait, location, Access::Read)) {
+        return location;
+      }
+    }
+    return nullptr;
+  }
+
+  auto collect_buffer_bindings(const DDIR &ddir, const CDIR &cdir) {
+    using Intrinsic = ast::Intrinsic;
+    using Kind = ast::IntrinsicKind;
+    HashMap<const ast::DeviceObject *, BufferBinding> buffers;
+    for (const auto id : cdir.bindings) {
+      const auto &record = ddir.intrinsics[id];
+      const auto &intrinsic = *record.intrinsic;
+      if (intrinsic.kind() == Kind::BindBuffer) {
+        const auto &bind = intrinsic.get<Intrinsic::BindBuffer>();
+        auto &binding = buffers[bind.buffer];
+        binding.ambiguous |= binding.buffer || record.in_control_flow;
+        binding.buffer = bind.location;
+        ++m_device_bindings[bind.location->index()];
+      } else if (intrinsic.kind() == Kind::BindBufferDescriptor) {
+        const auto &bind = intrinsic.get<Intrinsic::BindBufferDescriptor>();
+        auto &binding = buffers[bind.buffer];
+        binding.ambiguous |= record.in_control_flow;
+        binding.descriptors.push_back(bind.location);
+        ++m_device_bindings[bind.location->index()];
+      } else if (intrinsic.kind() == Kind::BindTimepoint) {
+        const auto &bind = intrinsic.get<Intrinsic::BindTimepoint>();
+        ++m_device_bindings[bind.location->index()];
+      }
+    }
+    for (const auto &discard : ddir.boundary_discards) {
+      auto &binding = buffers[discard.buffer];
+      binding.discarded |= binding.buffer == discard.serial;
+    }
+    return buffers;
+  }
+
+  void plan_device_rotation(const DDIR &ddir, const CDIR &cdir) {
+    const auto buffers = collect_buffer_bindings(ddir, cdir);
+    const auto *completion = frame_completion(ddir, cdir);
+    const auto can_rotate_buffer = [&](const DDIR::MemoryDependency &hazard) {
+      const auto it = buffers.find(hazard.buffer);
+      if (it == buffers.end()) {
+        return false;
+      }
+      const auto &binding = (*it).second;
+      if (!binding.buffer || binding.ambiguous || !binding.discarded) {
+        return false;
+      }
+      const auto index = binding.buffer->index();
+      const auto &location = m_tir.locations[index];
+      return m_device_bindings[index] == 1 &&
+             location.storage == Storage::Static && can_rotate(location) &&
+             std::ranges::all_of(binding.descriptors, [&](const auto *descriptor) {
+               const auto index = descriptor->index();
+               return m_device_bindings[index] == 1 &&
+                      m_tir.locations[index].storage != Storage::External;
+             });
+    };
+
+    // The existing fence gates the entire submission. If a carried hazard
+    // still needs the preceding frame, rotating other buffers cannot help.
+    const bool pipeline =
+        completion && m_device_bindings[completion->index()] == 1 &&
+        m_tir.locations[completion->index()].storage == Storage::Static &&
+        can_rotate(m_tir.locations[completion->index()]) &&
+        std::ranges::all_of(ddir.inter_submit_dependencies, can_rotate_buffer);
+    const auto distance = pipeline ? m_device_pipeline_depth : std::uint32_t{1};
+    if (completion) {
+      m_rotation_periods[completion->index()] = distance;
+    }
+    for (const auto &hazard : ddir.memory_dependencies) {
+      m_sir.device_dependencies.push_back(
+          {hazard.source, hazard.target, hazard.buffer, 0});
+    }
+    for (const auto &hazard : ddir.inter_submit_dependencies) {
+      m_sir.device_dependencies.push_back(
+          {hazard.source, hazard.target, hazard.buffer, distance});
+      if (distance > 1) {
+        const auto &binding = (*buffers.find(hazard.buffer)).second;
+        m_rotation_periods[binding.buffer->index()] = distance;
+        for (const auto *descriptor : binding.descriptors) {
+          m_rotation_periods[descriptor->index()] = distance;
+          m_descriptor_buffers[descriptor->index()] = binding.buffer;
+        }
+      }
+    }
+  }
+
+  SIR::entry_id entry_count() const {
+    std::uint64_t count = 1;
+    for (const auto period : m_rotation_periods) {
+      if (period > 1) {
+        count = std::lcm(count, std::uint64_t{period});
+        if (count > std::numeric_limits<SIR::entry_id>::max()) {
+          throw std::overflow_error(
+              "Flowlog submit entry cycle exceeds the entry ID range");
+        }
+      }
+    }
+    return static_cast<SIR::entry_id>(count);
   }
 
   ResourceId require_slot(std::size_t location, std::size_t ordinal) {
@@ -120,6 +305,15 @@ private:
                                  Vector<ResourceId> &lazy_accesses) {
     if (const auto *instruction =
             std::get_if<const ast::Instruction *>(&op.value)) {
+      if ((*instruction)->deferred_phase()) {
+        const auto result =
+            resolve(*(*instruction)->arguments().front().location());
+        if (op.lazy) {
+          lazy_accesses.push_back(result);
+        }
+        return add_invocation(
+            {SIR::DeferredDefinition{*instruction, result, op.lazy}});
+      }
       SIR::Call call{
           .fn = (*instruction)->fn(), .result = std::nullopt, .lazy = op.lazy};
       call.arguments.reserve((*instruction)->arguments().size());
@@ -176,8 +370,8 @@ private:
     SIR::Job job{.index = static_cast<SIR::job_id>(m_sir.jobs.size())};
     const auto resolve = [&](const ast::Location &location) {
       const auto index = location.index();
-      const auto resource =
-          require_slot(index, m_rotating_locations[index] ? entry : 0);
+      const auto period = m_rotation_periods[index];
+      const auto resource = require_slot(index, period ? entry % period : 0);
       job.accesses.push_back(resource);
       return resource;
     };
@@ -293,7 +487,7 @@ private:
     return next;
   }
 
-  void plan_rotation(const SIR::Entry &entry) {
+  void plan_host_rotation(const SIR::Entry &entry) {
     if (entry.nodes.empty()) {
       return;
     }
@@ -303,7 +497,7 @@ private:
     const auto base = entry.nodes.front();
     const auto &graph = m_tir.submit;
     bool can_share_slots = false;
-    if (m_pipeline_depth > 1) {
+    if (m_host_pipeline_depth > 1) {
       for (std::size_t i = 0; i < graph.edgeCount(); ++i) {
         if (graph.get(EdgeId{i}).kind() == LIR::DependencyKind::InterSubmit) {
           can_share_slots = true;
@@ -327,11 +521,13 @@ private:
     };
 
     for (const auto &resource : m_sir.resources) {
+      const auto location = resource.location.declaration.location->index();
       const auto &accesses = users[resource.index].all;
-      if (can_rotate(resource.location) && !accesses.empty() &&
+      if (m_rotation_periods[location] == 0 && can_rotate(resource.location) &&
+          !accesses.empty() &&
           reuse_needs_dependencies(accesses)) {
-        const auto location = resource.location.declaration.location->index();
-        m_rotating_locations.set(location);
+        m_rotation_periods[location] =
+            m_device_bindings[location] ? 1 : m_host_pipeline_depth;
       }
     }
 
@@ -339,7 +535,7 @@ private:
       const auto job = *m_sir.submits[slot].job;
       if (std::ranges::none_of(m_sir.jobs[job].accesses, [&](ResourceId resource) {
             const auto &location = m_sir.resources[resource].location;
-            return m_rotating_locations[location.declaration.location->index()];
+            return m_rotation_periods[location.declaration.location->index()] > 1;
           })) {
         m_stable_jobs[slot - base] = job;
       }
@@ -350,6 +546,7 @@ private:
     const auto &graph = m_tir.submit;
     const SIR::Entry *previous = &m_sir.entries.back();
     auto previous_users = collect_users(*previous);
+    Vector<ReuseFrontier> reuse(m_sir.resources.size(), ReuseFrontier{});
     for (const auto &entry : m_sir.entries) {
       for (std::size_t i = 0; i < graph.edgeCount(); ++i) {
         const EdgeId edge{i};
@@ -366,10 +563,15 @@ private:
         const auto &current = users[resource.index];
         const auto &prior = previous_users[resource.index];
         const auto location = resource.location.declaration.location->index();
-        if (!current.all.empty() && m_rotating_locations[location]) {
-          // A rotating resource next appears when this entry is reused.
-          add_dependencies(frontier(entry, current.all, false),
-                           frontier(entry, current.all, true), Source::Stored);
+        if (!current.all.empty() && m_rotation_periods[location] != 0) {
+          auto &boundary = reuse[resource.index];
+          auto first = frontier(entry, current.all, true);
+          if (boundary.last.empty()) {
+            boundary.first = std::move(first);
+          } else {
+            add_dependencies(boundary.last, first, Source::Stored);
+          }
+          boundary.last = frontier(entry, current.all, false);
         }
         // A lazy constructor can execute on any path that reaches it before
         // its slot is initialized. Its accesses must wait on prior jobs.
@@ -378,6 +580,10 @@ private:
       }
       previous = &entry;
       previous_users = std::move(users);
+    }
+    // Close the cycle from the last use of each slot to its first use.
+    for (const auto &boundary : reuse) {
+      add_dependencies(boundary.last, boundary.first, Source::Stored);
     }
   }
 
@@ -438,9 +644,12 @@ private:
       // Init constructors can read a canonical slot of each invariant input.
       // Their destination still needs to be constructed in every used slot.
       const auto copies = result ? m_slots[result->index()].size() : 1;
+      const auto *buffer =
+          result ? m_descriptor_buffers[result->index()] : nullptr;
       for (std::size_t i = 0; i < copies; ++i) {
         const auto resolve = [&](const ast::Location &loc) {
-          const auto resource = m_slots[loc.index()][&loc == result ? i : 0];
+          const auto resource =
+              m_slots[loc.index()][(&loc == result || &loc == buffer) ? i : 0];
           init.accesses.push_back(resource);
           return resource;
         };
@@ -464,10 +673,14 @@ private:
   }
 
   const TIR &m_tir;
-  std::uint32_t m_pipeline_depth;
+  std::uint32_t m_host_pipeline_depth;
+  std::uint32_t m_device_pipeline_depth;
   SIR m_sir;
   Vector<Vector<ResourceId>> m_slots;
-  BitVector<> m_rotating_locations;
+  // Zero means a single slot with reuse already ordered by other dependencies.
+  Vector<std::uint32_t> m_rotation_periods;
+  Vector<std::uint32_t> m_device_bindings;
+  Vector<const ast::Location *> m_descriptor_buffers;
   Vector<std::optional<SIR::job_id>> m_stable_jobs;
   Vector<Vector<ResourceId>> m_lazy_accesses;
   std::optional<SIR::job_id> m_join_job;
@@ -475,12 +688,15 @@ private:
 
 } // namespace detail
 
-[[nodiscard]] inline SIR mve(const TIR &tir, std::uint32_t pipeline_depth = 2) {
+[[nodiscard]] inline SIR mve(const TIR &tir, const DDIR &ddir, const CDIR &cdir,
+                             std::uint32_t host_pipeline_depth,
+                             std::uint32_t device_pipeline_depth) {
   ZoneScopedN("flowlog::mve");
-  if (pipeline_depth == 0) {
-    throw std::invalid_argument("Flowlog pipeline depth must be positive");
+  if (host_pipeline_depth == 0 || device_pipeline_depth == 0) {
+    throw std::invalid_argument("Flowlog pipeline depths must be positive");
   }
-  return detail::ModuleVariableExpansion(tir, pipeline_depth).build();
+  return detail::ModuleVariableExpansion(tir, host_pipeline_depth,
+                                         device_pipeline_depth).build(ddir, cdir);
 }
 
 } // namespace strobe::flowlog::compiler

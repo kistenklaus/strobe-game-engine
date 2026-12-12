@@ -11,6 +11,10 @@
 #include <typeinfo>
 #include <utility>
 
+namespace strobe::flowlog {
+struct Options;
+}
+
 namespace strobe::flowlog::frontend {
 
 using location = void *;
@@ -55,6 +59,6 @@ void otherwise();
 
 void loop(location condition);
 
-jit::Dylib end_frame(std::uint32_t pipeline_depth = 2);
+jit::Dylib end_frame(const Options &options);
 
 } // namespace strobe::flowlog::frontend

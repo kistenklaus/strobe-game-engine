@@ -12,7 +12,7 @@
 #include "strobe/rhi/objects/buffer.hpp"
 #include "strobe/rhi/objects/command_buffer.hpp"
 #include "strobe/rhi/objects/resource_descriptor.hpp"
-#include "strobe/rhi/types/access.hpp"
+#include "strobe/rhi/types/pipeline_barrier.hpp"
 #include <X11/X.h>
 #include <optional>
 #include <utility>
@@ -87,14 +87,13 @@ public:
         if (!pc.has_value()) {
           continue;
         }
-        const rhi::Access access = // <- TODO derive from SPIR-V
-            rhi::Access::shader_storage_read |
-            rhi::Access::shader_storage_write;
+        constexpr auto access = static_cast<intrinsics::Access>(
+            intrinsics::shader_storage_read | intrinsics::shader_storage_write);
 
         switch (pc->type()) {
         case rhi::DescriptorType::storage_buffer:
           intrinsics::buffer_access(m_context->cmdbuf, pc->buffer(),
-                                    rhi::PipelineStage::compute_shader, access);
+                                    intrinsics::compute_shader, access);
           break;
         case rhi::DescriptorType::uniform_buffer:
           fmt::println("not-implemented");
@@ -114,17 +113,29 @@ public:
   }
 
   void barrier() const noexcept {
-
+    assert(m_context);
     auto barrier_info = Object<intrinsics::barrier_info>::_from_location(
         intrinsics::barrier_at(m_context->cmdbuf));
 
     flowlog::op(
         [](rhi::CommandBuffer &cmd, const intrinsics::barrier_info &barrier,
            rhi::CommandPool &) {
-          if (barrier.active) { // <- let LLVM compile this out!
-            cmd.pipeline_barrier({
-                // TODO
-            });
+          if (barrier.active) {
+            static_assert(std::to_underlying(rhi::PipelineStage::all_commands) ==
+                          intrinsics::all_commands);
+            static_assert(std::to_underlying(rhi::Access::memory_read) ==
+                          intrinsics::memory_read);
+            static_assert(std::to_underlying(rhi::Access::memory_write) ==
+                          intrinsics::memory_write);
+            const rhi::MemoryBarrier memory{
+                .srcStage = static_cast<rhi::PipelineStage>(barrier.src_stage),
+                .srcAccess = static_cast<rhi::Access>(barrier.src_access),
+                .dstStage = static_cast<rhi::PipelineStage>(barrier.dst_stage),
+                .dstAccess = static_cast<rhi::Access>(barrier.dst_access),
+            };
+            cmd.pipeline_barrier({.memoryBarriers = {&memory, 1},
+                                  .bufferBarriers = {},
+                                  .imageBarriers = {}});
           }
         },
         m_context->object, barrier_info, m_context->pool);

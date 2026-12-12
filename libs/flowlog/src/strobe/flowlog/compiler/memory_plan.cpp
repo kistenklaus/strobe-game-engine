@@ -33,6 +33,10 @@ MemoryPlan plan_memory(const SIR &sir) {
     if (const auto *call = std::get_if<SIR::Call>(&invocation.value);
         call && call->lazy) {
       guarded = call->result;
+    } else if (const auto *definition =
+                   std::get_if<SIR::ConstantDefinition>(&invocation.value);
+               definition && definition->lazy) {
+      guarded = definition->result;
     } else if (const auto *end =
                    std::get_if<SIR::LifetimeEnd>(&invocation.value);
                end && end->if_constructed) {

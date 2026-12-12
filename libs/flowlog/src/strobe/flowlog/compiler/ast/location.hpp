@@ -29,9 +29,9 @@ public:
   // void storage(Storage storage) noexcept { m_storage = storage; }
 
   Instruction *constructor() const noexcept { return m_constructor; }
-  // void constructor(Instruction *constructor) noexcept {
-  //   m_constructor = constructor;
-  // }
+  void constructor(Instruction *constructor) noexcept {
+    m_constructor = constructor;
+  }
 
   Instruction *destructor() const noexcept { return m_destructor; }
   // void destructor(Instruction *destructor) noexcept {

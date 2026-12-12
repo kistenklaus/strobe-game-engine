@@ -3,6 +3,7 @@
 #include "strobe/core/containers/vector.hpp"
 #include "strobe/core/memory/monotonic_pool_allocator.hpp"
 #include "strobe/flowlog/compiler/ast/instruction.hpp"
+#include "strobe/flowlog/compiler/ast/intrinsic.hpp"
 #include "strobe/flowlog/compiler/ast/literal.hpp"
 #include "strobe/flowlog/compiler/ast/location.hpp"
 #include "strobe/flowlog/compiler/ast/reference.hpp"
@@ -12,12 +13,14 @@
 #include <memory>
 #include <optional>
 #include <typeindex>
+#include <utility>
 #include <variant>
 
 namespace strobe::flowlog::compiler {
 
 enum class TokenKind {
   Instruction,
+  Intrinsic,
   Begin,
   End,
   When,
@@ -30,6 +33,7 @@ class Token {
 public:
   explicit Token(ast::Instruction *instruction) noexcept
       : m_repr(instruction) {}
+  explicit Token(ast::Intrinsic *intrinsic) noexcept : m_repr(intrinsic) {}
 
   static Token begin() noexcept { return Token(Begin{}); }
   static Token end() noexcept { return Token(End{}); }
@@ -49,6 +53,11 @@ public:
   ast::Instruction *instruction() const noexcept {
     assert(kind() == TokenKind::Instruction);
     return std::get<ast::Instruction *>(m_repr);
+  }
+
+  ast::Intrinsic *intrinsic() const noexcept {
+    assert(kind() == TokenKind::Intrinsic);
+    return std::get<ast::Intrinsic *>(m_repr);
   }
 
   ast::Location *condition() const noexcept {
@@ -72,8 +81,8 @@ private:
   struct Fork {};
 
   // The alternatives follow the order of TokenKind.
-  using Repr =
-      std::variant<ast::Instruction *, Begin, End, When, Otherwise, Loop, Fork>;
+  using Repr = std::variant<ast::Instruction *, ast::Intrinsic *, Begin, End,
+                            When, Otherwise, Loop, Fork>;
 
   explicit Token(Repr repr) noexcept : m_repr(repr) {}
 
@@ -102,6 +111,9 @@ struct DSL {
     for (ast::Instruction *instruction : instructions) {
       std::destroy_at(instruction);
     }
+    for (ast::Intrinsic *intrinsic : intrinsics) {
+      std::destroy_at(intrinsic);
+    }
     for (ast::Literal *literal : literals) {
       std::destroy_at(literal);
     }
@@ -113,6 +125,15 @@ struct DSL {
     }
   }
 
+  template <typename... Args> ast::Instruction *make_instruction(Args &&...args) {
+    auto *instruction = std::construct_at(
+        static_cast<ast::Instruction *>(instruction_pool.allocate()),
+        static_cast<std::uint32_t>(instructions.size()),
+        std::forward<Args>(args)...);
+    instructions.push_back(instruction);
+    return instruction;
+  }
+
   Vector<Token> tokens;
 
   MonotonicPoolResource<sizeof(Type), alignof(Type)> type_pool;
@@ -120,6 +141,10 @@ struct DSL {
       location_pool;
   MonotonicPoolResource<sizeof(ast::Instruction), alignof(ast::Instruction)>
       instruction_pool;
+  MonotonicPoolResource<sizeof(ast::Intrinsic), alignof(ast::Intrinsic)>
+      intrinsic_pool;
+  MonotonicPoolResource<sizeof(ast::DeviceObject), alignof(ast::DeviceObject)>
+      device_object_pool;
   MonotonicPoolResource<sizeof(ast::Literal), alignof(ast::Literal)>
       literal_pool;
   MonotonicPoolResource<sizeof(ast::Reference), alignof(ast::Reference)>
@@ -129,7 +154,10 @@ struct DSL {
   Vector<Type *> types;
   Vector<LocationDecl> locations;
   Vector<ast::Instruction *> instructions;
+  Vector<ast::Intrinsic *> intrinsics;
   Vector<ast::Literal *> literals;
+
+  Vector<ast::DeviceObject *> device_objects;
 };
 
 } // namespace strobe::flowlog::compiler

@@ -2,6 +2,8 @@
 
 #include "strobe/core/containers/small_vector.hpp"
 #include "strobe/core/containers/vector.hpp"
+#include "strobe/core/graph/node_id.hpp"
+#include "strobe/flowlog/compiler/ast/intrinsic.hpp"
 #include "strobe/flowlog/compiler/lir.hpp"
 #include <cstdint>
 #include <limits>
@@ -34,6 +36,18 @@ struct SIR {
     bool lazy = false; // Construct once per resource, when the call executes.
   };
 
+  struct DeferredDefinition {
+    const ast::Instruction *origin;
+    resource_id result;
+    bool lazy;
+  };
+
+  struct ConstantDefinition {
+    ast::Literal value;
+    resource_id result;
+    bool lazy;
+  };
+
   struct Branch {
     resource_id condition;
     jit::FnCapture to_bool;
@@ -53,7 +67,8 @@ struct SIR {
   };
 
   struct Invocation {
-    std::variant<Call, Branch, Loop, LifetimeEnd> value;
+    std::variant<Call, DeferredDefinition, ConstantDefinition, Branch, Loop,
+                 LifetimeEnd> value;
   };
 
   struct Job {
@@ -84,6 +99,13 @@ struct SIR {
     Vector<slot_id> nodes{}; // Indices into submits, in submission order.
   };
 
+  struct DeviceDependency {
+    NodeId source; // DDIR event IDs.
+    NodeId target;
+    const ast::DeviceObject *buffer;
+    std::uint32_t frame_distance;
+  };
+
   Vector<Resource> resources;
   Vector<Invocation> invocations;
   Vector<Job> jobs;
@@ -93,6 +115,7 @@ struct SIR {
   entry_id cycle_start = 0; // Entry selected after the last entry.
   Vector<External> externals;
   Vector<Submit> submits;
+  Vector<DeviceDependency> device_dependencies;
 };
 
 } // namespace strobe::flowlog::compiler

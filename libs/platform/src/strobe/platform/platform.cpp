@@ -2,6 +2,7 @@
 
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -14,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <semaphore>
+#include <string_view>
 #include <thread>
 #include <tracy/Tracy.hpp>
 
@@ -149,12 +151,21 @@ void close_executor() noexcept {
   glfwPostEmptyEvent();
 }
 
-int platform_main(int argc, char **argv) {
+int platform_main(int argc, char **argv, bool headless) {
   tracy::SetThreadName("platform");
   assert(g_executorState.load(std::memory_order_relaxed) ==
          ExecutorState::inactive);
   g_platformThread = std::this_thread::get_id();
   glfwSetErrorCallback(glfw_error_callback);
+  if (headless) {
+#ifdef GLFW_PLATFORM_NULL
+    glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_NULL);
+#else
+    fmt::println(stderr,
+                 "strobe-platform: --headless requires GLFW 3.4 or newer");
+    return EXIT_FAILURE;
+#endif
+  }
   if (glfwInit() != GLFW_TRUE) {
     return EXIT_FAILURE;
   }
@@ -225,5 +236,18 @@ extern "C" int __wrap_main(int argc, char **argv) {
   //   }
   //   fmt::println("tracy connected");
   // #endif
-  return strobe::platform::detail::platform_main(argc, argv);
+  int application_start = 1;
+  const bool headless =
+      argc > application_start &&
+      std::string_view(argv[application_start]) == "--headless";
+  application_start += headless;
+  if (argc > application_start &&
+      std::string_view(argv[application_start]) == "--") {
+    ++application_start;
+  }
+  if (application_start > 1) {
+    std::copy(argv + application_start, argv + argc + 1, argv + 1);
+    argc -= application_start - 1;
+  }
+  return strobe::platform::detail::platform_main(argc, argv, headless);
 }

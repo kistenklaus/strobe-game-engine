@@ -84,11 +84,16 @@ public:
     assert(m_context);
     intrinsics::buffer buffer = info.buffer.m_context->buffer;
     auto object = static_op(
-        [](const rhi::Device &device,
-           const rhi::StorageBufferDescriptorInfo &info) {
-          return device.create_storage_buffer_descriptor(info);
+        [](const rhi::Device &device, const rhi::Buffer &buffer,
+           const uint64_t &size, const uint64_t &offset) {
+          return device.create_storage_buffer_descriptor({
+              .buffer = buffer,
+              .size = size,
+              .offset = offset,
+          });
         },
-        m_context->object, info);
+        m_context->object, info.buffer, info.size, info.offset);
+    intrinsics::bind_buffer_descriptor(buffer, object._location());
     return ResourceDescriptor{
         object, detail::DescriptorRecord::StorageDescriptorRecord(buffer)};
   }

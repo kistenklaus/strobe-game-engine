@@ -7,7 +7,7 @@ option(STROBE_RHI_TRACE_LOCKS "Enable tracy instrumentation locks" ON)
 # Vulkan RHI:
 # sub components listed in dependency order
 # Later components may only list eariler components.
-add_library(strobe-rhi-vulkan EXCLUDE_FROM_ALL
+add_library(strobe-rhi-vulkan SHARED EXCLUDE_FROM_ALL
   # strobe::rhi::vulkan
   ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/strobe/rhi/vulkan/cmd/barrier.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/strobe/rhi/vulkan/cmd/dispatch.cpp

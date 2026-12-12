@@ -4,6 +4,6 @@
 
 namespace strobe::flowlog::compiler {
 
-[[nodiscard]] DIR analyze_dependencies(OIR oir);
+[[nodiscard]] DIR analyze_dependencies(OIR oir, DSL &dsl);
 
 } // namespace strobe::flowlog::compiler

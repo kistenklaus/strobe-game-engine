@@ -44,6 +44,7 @@ int main() {
         .size = sizeof(uint32_t),
         .bufferUsage = rhi::BufferUsage::storage,
     });
+    buffer.discard();
 
     flowlog::ResourceDescriptor descriptor =
         device.create_storage_buffer_descriptor({buffer});
@@ -55,6 +56,7 @@ int main() {
     cmd.bind_shader(shader);
     cmd.push(0, descriptor);
     cmd.dispatch(1);
+    cmd.barrier();
     cmd.end();
 
     queue.submit(cmd);

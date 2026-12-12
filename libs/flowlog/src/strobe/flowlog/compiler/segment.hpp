@@ -48,6 +48,8 @@ private:
     switch (node.kind()) {
     case ast::NodeKind::Instruction:
       return {node.instruction()};
+    case ast::NodeKind::Intrinsic:
+      return {node.intrinsic()};
     case ast::NodeKind::Branch: {
       const auto &branch = *node.branch();
       OIR::Branch result{branch.condition(), {}, {}};

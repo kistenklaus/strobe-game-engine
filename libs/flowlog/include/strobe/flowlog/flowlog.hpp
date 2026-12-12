@@ -13,7 +13,8 @@
 namespace strobe::flowlog {
 
 struct Options {
-  std::uint32_t pipeline_depth = 2;
+  std::uint32_t host_pipeline_depth = 2;
+  std::uint32_t device_pipeline_depth = 2;
 };
 
 inline void begin() { frontend::begin_frame(); }
@@ -204,7 +205,7 @@ template <detail::condition Arg> void loop(const Arg &condition) {
 
 inline jit::Dylib end(Options options = {}) {
   ZoneScopedN("flowlog::end");
-  return frontend::end_frame(options.pipeline_depth);
+  return frontend::end_frame(options);
 }
 
 } // namespace strobe::flowlog

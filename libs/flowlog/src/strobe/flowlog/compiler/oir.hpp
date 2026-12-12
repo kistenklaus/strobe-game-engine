@@ -23,7 +23,8 @@ struct OIR {
   };
 
   struct Operation {
-    std::variant<const ast::Instruction *, Branch, Loop> value;
+    std::variant<const ast::Instruction *, const ast::Intrinsic *, Branch, Loop>
+        value;
   };
 
   struct Segment {
